@@ -2,7 +2,7 @@
 # just-aloud: Just Aloud for macOS
 # Select text in any app, press your hotkey, hear it spoken.
 #
-# Speech engines: built-in macOS speech, ElevenLabs, and optional Kokoro.
+# Speech engines: built-in macOS speech, ElevenLabs, Kokoro, and custom adapters.
 # Automatic mode uses ElevenLabs when configured and honors the fallback setting.
 #
 # Requirements: afplay (built into macOS), curl (for ElevenLabs),
@@ -17,20 +17,28 @@ _ENV_LOCAL_SPEED="${LOCAL_SPEED:-}"
 _ENV_FALLBACK_ENGINE="${FALLBACK_ENGINE:-}"
 _ENV_MACOS_VOICE="${MACOS_VOICE:-}"
 _ENV_MACOS_SPEED="${MACOS_SPEED:-}"
+_ENV_CUSTOM_PROVIDER_ID="${CUSTOM_PROVIDER_ID:-}"
+_ENV_CUSTOM_SPEED="${CUSTOM_SPEED:-}"
 _ENV_SPEECH_LANGUAGE="${SPEECH_LANGUAGE:-}"
 _ENV_SPEED="${SPEED:-}"
 _ENV_PLAYBACK_SPEED="${PLAYBACK_SPEED:-}"
 _ENV_SENTENCE_PAUSE="${SENTENCE_PAUSE:-}"
 
 # Load settings written by the menu bar settings app.
-_CONFIG="$HOME/.config/just-aloud/config"
-[ -f "$_CONFIG" ] && source "$_CONFIG"
+_CONFIG_DIR="${JUST_ALOUD_CONFIG_DIR:-$HOME/.config/just-aloud}"
+_CONFIG_DIR="${_CONFIG_DIR%/}"
+_CONFIG="$_CONFIG_DIR/config"
+if [ -d "$_CONFIG_DIR" ] && [ -O "$_CONFIG_DIR" ] && [ ! -L "$_CONFIG_DIR" ] &&
+   [ -f "$_CONFIG" ] && [ -O "$_CONFIG" ] && [ ! -L "$_CONFIG" ]; then
+    source "$_CONFIG"
+fi
 
 # Priority: environment variable > config file > hardcoded default.
 TTS_BACKEND="${_ENV_TTS_BACKEND:-${TTS_BACKEND:-auto}}"
 LOCAL_VOICE="${_ENV_LOCAL_VOICE:-${LOCAL_VOICE:-bf_lily}}"
 FALLBACK_ENGINE="${_ENV_FALLBACK_ENGINE:-${FALLBACK_ENGINE:-macos}}"
 MACOS_VOICE="${_ENV_MACOS_VOICE:-${MACOS_VOICE:-}}"
+CUSTOM_PROVIDER_ID="${_ENV_CUSTOM_PROVIDER_ID:-${CUSTOM_PROVIDER_ID:-}}"
 SPEECH_LANGUAGE="${_ENV_SPEECH_LANGUAGE:-${SPEECH_LANGUAGE:-auto}}"
 case "$SPEECH_LANGUAGE" in auto|en|de) ;; *) SPEECH_LANGUAGE="auto" ;; esac
 case "$FALLBACK_ENGINE" in macos|kokoro|none) ;; *) FALLBACK_ENGINE="macos" ;; esac
@@ -66,6 +74,7 @@ SPEED="${_ENV_SPEED:-${SPEED:-1.0}}"
 PLAYBACK_SPEED="${_ENV_PLAYBACK_SPEED:-${PLAYBACK_SPEED:-1.0}}"
 LOCAL_SPEED="${_ENV_LOCAL_SPEED:-${LOCAL_SPEED:-1.0}}"
 MACOS_SPEED="${_ENV_MACOS_SPEED:-${MACOS_SPEED:-1.0}}"
+CUSTOM_SPEED="${_ENV_CUSTOM_SPEED:-${CUSTOM_SPEED:-1.0}}"
 SENTENCE_PAUSE="${_ENV_SENTENCE_PAUSE:-${SENTENCE_PAUSE:-400}}"
 
 # ── Validate numeric config values ───────────────────────────────
@@ -75,6 +84,7 @@ SPEED=$(_validate_num SPEED "$SPEED" "1.0")
 PLAYBACK_SPEED=$(_validate_num PLAYBACK_SPEED "$PLAYBACK_SPEED" "1.0")
 LOCAL_SPEED=$(_validate_num LOCAL_SPEED "$LOCAL_SPEED" "1.0")
 MACOS_SPEED=$(_validate_num MACOS_SPEED "$MACOS_SPEED" "1.0")
+CUSTOM_SPEED=$(_validate_num CUSTOM_SPEED "$CUSTOM_SPEED" "1.0")
 SENTENCE_PAUSE=$(_validate_num SENTENCE_PAUSE "$SENTENCE_PAUSE" "400")
 if [ "$TTS_BACKEND" = "elevenlabs" ] || [ "$TTS_BACKEND" = "auto" ]; then
     STABILITY=$(_validate_num STABILITY "$STABILITY" "0.5")
@@ -566,7 +576,14 @@ play_on_device() {
     local engine="$1"
     local playback_rate="$PLAYBACK_SPEED"
     local generator=run_local_tts
-    if [ "$engine" = "macos" ]; then
+    if [ "$engine" = "custom" ]; then
+        playback_rate="$CUSTOM_SPEED"
+        generator=run_custom_tts
+        if ! resolve_custom_provider; then
+            osascript -e 'display dialog "The selected custom provider is unavailable. Check its synthesize executable in Just Aloud Settings." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
+            return 1
+        fi
+    elif [ "$engine" = "macos" ]; then
         playback_rate="$MACOS_SPEED"
         generator=run_macos_tts
         if ! resolve_macos_voice; then
@@ -593,6 +610,8 @@ play_on_device() {
             TEXT="$original_text"
             if [ "$engine" = "macos" ]; then
                 osascript -e 'display dialog "macOS Speech stopped before all text could be read. Choose an installed voice in Just Aloud Settings and try again." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
+            elif [ "$engine" = "custom" ]; then
+                osascript -e 'display dialog "The custom provider did not produce playable WAV audio. Check the adapter and try again." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
             else
                 osascript -e 'display dialog "Kokoro speech generation stopped before all text could be read. Check the local speech setup in Just Aloud Settings." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
             fi
@@ -618,7 +637,7 @@ play_on_device() {
     return 0
 }
 
-if [ "$TTS_BACKEND" = "local" ] || [ "$TTS_BACKEND" = "macos" ]; then
+if [ "$TTS_BACKEND" = "local" ] || [ "$TTS_BACKEND" = "macos" ] || [ "$TTS_BACKEND" = "custom" ]; then
     play_on_device "$TTS_BACKEND" || exit 1
 else
     # ── ElevenLabs (cloud API) ───────────────────────────────────

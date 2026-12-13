@@ -78,6 +78,16 @@ private let welcomeDefaults: UserDefaults = {
     return .standard
 }()
 
+private let customProviderRoot = URL(fileURLWithPath: configDir, isDirectory: true)
+    .appendingPathComponent("providers", isDirectory: true)
+
+private func validProviderID(_ id: String) -> Bool {
+    let bytes = Array(id.utf8)
+    guard (1...48).contains(bytes.count), let first = bytes.first else { return false }
+    let alphanumeric: (UInt8) -> Bool = { (97...122).contains($0) || (48...57).contains($0) }
+    return alphanumeric(first) && bytes.allSatisfy { alphanumeric($0) || $0 == 45 }
+}
+
 // MARK: - Config model
 
 struct Config {
@@ -86,6 +96,8 @@ struct Config {
     var fallbackEngine = "macos"
     var speechLanguage = "auto"
     var macOSSpeed = 1.0
+    var customProviderID = ""
+    var customSpeed = 1.0
     var backendsInstalled:  String = "elevenlabs"   // "elevenlabs", "local", or "both"
 
     // ElevenLabs settings
@@ -133,6 +145,10 @@ struct Config {
                 if ["macos", "kokoro", "none"].contains(value) { c.fallbackEngine = value }
             case "SPEECH_LANGUAGE":
                 if ["auto", "en", "de"].contains(value) { c.speechLanguage = value }
+            case "CUSTOM_PROVIDER_ID":
+                if validProviderID(value) { c.customProviderID = value }
+            case "CUSTOM_SPEED":
+                if let speed = Double(value), speed.isFinite { c.customSpeed = min(max(speed, 0.5), 3.0) }
             case "MACOS_SPEED":
                 if let speed = Double(value), speed.isFinite { c.macOSSpeed = min(max(speed, 0.5), 2.0) }
             case "TTS_BACKEND":          c.ttsBackend        = value
@@ -186,6 +202,8 @@ struct Config {
         }.joined(separator: ",")
         let lines = [
             "TTS_BACKEND=\"\(ttsBackend)\"",
+            "CUSTOM_PROVIDER_ID=\"\(customProviderID)\"",
+            "CUSTOM_SPEED=\"\(String(format: "%.2f", customSpeed))\"",
             "FALLBACK_ENGINE=\"\(fallbackEngine)\"",
             "SPEECH_LANGUAGE=\"\(speechLanguage)\"",
             "MACOS_SPEED=\"\(String(format: "%.2f", macOSSpeed))\"",
@@ -359,7 +377,7 @@ private struct PlaybackShortcut: Codable, Equatable {
 }
 
 private enum ShortcutPressCount: Int {
-    case single = 1, double
+    case single = 1, double, hold
 }
 
 private struct DoublePressSequence {
@@ -432,16 +450,55 @@ private struct RightShiftTap {
         return doubleTap.register(at: time) ? .start : nil
     }
 }
+private struct RecordedShortcutHold {
+    private var held = false
+    private var consumesKeyUp = false
+
+    mutating func reset() -> RightShiftAction? {
+        consumesKeyUp = false
+        return endHold()
+    }
+
+    private mutating func endHold() -> RightShiftAction? {
+        guard held else { return nil }
+        held = false
+        return .endHold
+    }
+
+    mutating func update(type: CGEventType, code: Int64, flags: CGEventFlags,
+                         autorepeat: Bool, shortcut: PlaybackShortcut) -> (consume: Bool, action: RightShiftAction?) {
+        if type == .keyUp && code == shortcut.keyCode && consumesKeyUp {
+            consumesKeyUp = false
+            return (true, endHold())
+        }
+        if type == .keyDown && code == shortcut.keyCode {
+            // Consume the release and repeats even if modifiers were released first.
+            if consumesKeyUp { return (true, nil) }
+            guard shortcut.matches(code: code, flags: flags) else { return (false, nil) }
+            guard !autorepeat else { return (true, nil) }
+            consumesKeyUp = true
+            held = true
+            return (true, .beginHold)
+        }
+        if type == .flagsChanged && !shortcut.matches(code: shortcut.keyCode, flags: flags) {
+            return (false, endHold())
+        }
+        if [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel].contains(type) {
+            return (false, endHold())
+        }
+        return (false, nil)
+    }
+}
+
 private var rightShiftTap = RightShiftTap()
 private var recordedDoublePress = DoublePressSequence()
+private var recordedShortcutHold = RecordedShortcutHold()
 private let justAloudCopyEventTag: Int64 = 0x4A41434F5059
 
 private let hotkeyCallback: CGEventTapCallBack = { _, type, event, _ in
     // If the tap was disabled (e.g. callback was too slow), re-enable it.
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        if let action = rightShiftTap.reset() { appDelegateRef?.handleRightShift(action) }
-        recordedDoublePress.reset()
-        appDelegateRef?.scheduleRightShiftHold()
+        appDelegateRef?.resetShortcutGestures()
         if let tap = globalTap { CGEvent.tapEnable(tap: tap, enable: true) }
         return Unmanaged.passRetained(event)
     }
@@ -454,6 +511,13 @@ private let hotkeyCallback: CGEventTapCallBack = { _, type, event, _ in
         return Unmanaged.passRetained(event)
     }
     let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+    let autorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+    if !delegate.playbackShortcut.usesRightShift && delegate.recordedShortcutPressCount == .hold {
+        let result = recordedShortcutHold.update(type: type, code: keyCode, flags: event.flags,
+                                                 autorepeat: autorepeat, shortcut: delegate.playbackShortcut)
+        if let action = result.action { delegate.handleRightShift(action) }
+        return result.consume ? nil : Unmanaged.passRetained(event)
+    }
     let eventTime = Double(event.timestamp) / 1_000_000_000
     if delegate.playbackShortcut.usesRightShift,
        let action = rightShiftTap.update(type: type, code: keyCode, flags: event.flags,
@@ -471,7 +535,7 @@ private let hotkeyCallback: CGEventTapCallBack = { _, type, event, _ in
         recordedDoublePress.reset()
         return Unmanaged.passRetained(event)
     }
-    guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return nil }
+    guard !autorepeat else { return nil }
     if !delegate.playbackShortcut.usesRightShift && delegate.recordedShortcutPressCount == .double {
         guard recordedDoublePress.register(at: eventTime) else { return nil }
     }
@@ -490,15 +554,22 @@ private let hotkeyCallback: CGEventTapCallBack = { _, type, event, _ in
 private struct CreditUsageResponse: Decodable {
     let used: Int
     let limit: Int?
+    let nextReset: Date?
     enum CodingKeys: String, CodingKey {
         case used = "character_count"
         case limit = "character_limit"
+        case nextReset = "next_character_count_reset_unix"
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         used = try values.decode(Int.self, forKey: .used)
         limit = try values.decodeIfPresent(Int.self, forKey: .limit)
+        if let epoch = try? values.decode(Double.self, forKey: .nextReset), epoch.isFinite, epoch > 0 {
+            nextReset = Date(timeIntervalSince1970: epoch)
+        } else {
+            nextReset = nil
+        }
         guard used >= 0, limit.map({ $0 >= 0 }) ?? true else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Negative credit usage or allowance"))
         }
@@ -506,18 +577,39 @@ private struct CreditUsageResponse: Decodable {
 
     static func remaining(used: Int, limit: Int) -> Int { max(0, limit - used) }
 
-    static func fractionLeft(used: Int, limit: Int?) -> Double? {
-        guard let limit else { return nil }
-        return limit == 0 ? 0 : Double(remaining(used: used, limit: limit)) / Double(limit)
+    static func fractionUsed(used: Int, limit: Int?) -> Double? {
+        guard let limit, limit > 0 else { return nil }
+        return min(1, Double(used) / Double(limit))
     }
 
+    static func usageSummary(used: Int, limit: Int?) -> String? {
+        if let limit, used > limit { return "Over limit" }
+        return fractionUsed(used: used, limit: limit).map { "\(Int(($0 * 100).rounded()))% used" }
+    }
+
+    static let displayNumber = IntegerFormatStyle<Int>.number.locale(Locale(identifier: "en_US"))
+
     static func title(used: Int, limit: Int?, stale: Bool) -> String {
-        let integer = IntegerFormatStyle<Int>.number.locale(Locale(identifier: "en_US"))
-        let balance = limit.map { "\(remaining(used: used, limit: $0).formatted(integer)) / \($0.formatted(integer)) left" }
+        let balance = limit.map { "\(remaining(used: used, limit: $0).formatted(displayNumber)) credits left" }
             ?? "Allowance unavailable"
         return balance + (stale ? " · Last known" : "")
     }
 
+}
+
+private struct SettingsCreditUsage: Equatable {
+    var used: Int?
+    var limit: Int?
+    var fetchedAt: Date?
+    var nextReset: Date?
+    var status = "Credits unavailable"
+    var refreshing = false
+    var stale = false
+
+    var remaining: Int? {
+        guard let used, let limit else { return nil }
+        return CreditUsageResponse.remaining(used: used, limit: limit)
+    }
 }
 
 #if TESTING
@@ -561,6 +653,10 @@ private final class CreditUsageStubProtocol: URLProtocol {
 
 // The existing direct-swiftc entry point stays intact. Settings has its own
 // presentation model and view types; AppDelegate retains persistence/services.
+private final class VoiceActionButton: NSButton {
+    var voiceId = ""
+}
+
 private struct SettingsOption: Identifiable, Equatable {
     let id: String
     let title: String
@@ -579,6 +675,8 @@ private struct SettingsSnapshot: Equatable {
     var language = "auto"
     var fallbackEngine = "macos"
     var kokoroInstalled = false
+    var providers: [SettingsOption] = []
+    var provider = ""
     var speed = 1.0
     var stability = 0.5
     var similarity = 0.75
@@ -593,10 +691,13 @@ private struct SettingsSnapshot: Equatable {
 private final class SettingsPresentation: ObservableObject {
     @Published var values = SettingsSnapshot()
     @Published var pane = SettingsPane.speech
+    @Published var aboutRequest = 0
+    @Published var creditUsage = SettingsCreditUsage()
     @Published var shortcutPressCount: ShortcutPressCount = .double
     var setShortcutPressCount: (ShortcutPressCount) -> Void = { _ in }
     var select: (String, String) -> Void = { _, _ in }
     var manageKey: () -> Void = {}
+    var refreshCredits: () -> Void = {}
     var toggleLogin: () -> Void = {}
     var changeShortcut: () -> Void = {}
     var resetShortcut: () -> Void = {}
@@ -606,6 +707,9 @@ private final class SettingsPresentation: ObservableObject {
     var testFallback: () -> Void = {}
     var openKeyboardAccess: () -> Void = {}
     var restartApp: () -> Void = {}
+    var openProviderFolder: () -> Void = {}
+    var openProviderKit: () -> Void = {}
+    var copyProviderPrompt: () -> Bool = { false }
 
     func binding<Value>(_ key: WritableKeyPath<SettingsSnapshot, Value>, action: String) -> Binding<Value> {
         Binding(get: { self.values[keyPath: key] }, set: { value in
@@ -623,37 +727,41 @@ private struct SettingsValueSlider: View {
     let display: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(display).monospacedDigit().foregroundStyle(.secondary)
-            }
-            // A continuous native track avoids the automatic dotted tick row.
-            // Quantize the binding to retain each setting's existing increments.
-            Slider(value: Binding(get: { value }, set: { proposed in
-                value = min(max((proposed / step).rounded() * step, range.lowerBound), range.upperBound)
-            }), in: range)
-                .accessibilityLabel(title)
-                .accessibilityValue(display)
-                .accessibilityAdjustableAction { direction in
-                    switch direction {
-                    case .increment: value = min(value + step, range.upperBound)
-                    case .decrement: value = max(value - step, range.lowerBound)
-                    @unknown default: break
+        LabeledContent(title) {
+            HStack(spacing: 12) {
+                Slider(value: Binding(get: { value }, set: { proposed in
+                    value = min(max((proposed / step).rounded() * step, range.lowerBound), range.upperBound)
+                }), in: range)
+                    .labelsHidden()
+                    .frame(minWidth: 130, idealWidth: 180, maxWidth: 230)
+                    .accessibilityLabel(title)
+                    .accessibilityValue(display)
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: value = min(value + step, range.upperBound)
+                        case .decrement: value = max(value - step, range.lowerBound)
+                        @unknown default: break
+                        }
                     }
-                }
-            Text(detail).font(.caption).foregroundStyle(.secondary)
+                Text(display)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(width: 62, alignment: .trailing)
+                    .accessibilityHidden(true)
+            }
         }
-        .padding(.vertical, 3)
+        .help(detail)
     }
+
 }
 
 private struct JustAloudSettingsView: View {
     @ObservedObject var presentation: SettingsPresentation
     @State private var customVoiceID = ""
     @State private var customVoiceError: String?
-    private var local: Bool { ["local", "macos"].contains(presentation.values.engine) }
+    @State private var showProviderGuide = false
+    @State private var providerPromptCopied = false
+    private var local: Bool { ["local", "macos", "custom"].contains(presentation.values.engine) }
 
     var body: some View {
         TabView(selection: $presentation.pane) {
@@ -682,8 +790,18 @@ private struct JustAloudSettingsView: View {
                     Text("ElevenLabs").tag("elevenlabs")
                     Text("macOS").tag("macos")
                     Text("Kokoro").tag("local")
+                    if !presentation.values.providers.isEmpty || presentation.values.engine == "custom" {
+                        Text("Custom").tag("custom")
+                    }
                 }
                 .pickerStyle(.segmented)
+                Button("Add Another Speech Engine…") {
+                    showProviderGuide.toggle()
+                    providerPromptCopied = false
+                }
+                if showProviderGuide {
+                    providerGuide
+                }
                 Picker("Language", selection: presentation.binding(\.language, action: "language")) {
                     Text("Automatic").tag("auto")
                     Text("English").tag("en")
@@ -691,10 +809,26 @@ private struct JustAloudSettingsView: View {
                 }
                 .pickerStyle(.segmented)
             }
+            if presentation.values.engine == "custom" {
+                Section("Provider") {
+                    if !presentation.values.providers.isEmpty {
+                        Picker("Installed provider", selection: presentation.binding(\.provider, action: "provider")) {
+                            ForEach(presentation.values.providers) { provider in Text(provider.title).tag(provider.id) }
+                        }
+                        .pickerStyle(.radioGroup)
+                        .labelsHidden()
+                        .accessibilityLabel("Custom speech provider")
+                    }
+                    if !presentation.values.providers.contains(where: { $0.id == presentation.values.provider }) {
+                        Text("The selected adapter is unavailable. Choose an installed provider.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
             Section("Playback") {
                 SettingsValueSlider(title: "Speed", detail: "Adjust playback speed without changing pitch.",
                     value: presentation.binding(\.speed, action: "speed"),
-                    range: local ? 0.5...2.0 : 0.7...3.0,
+                    range: presentation.values.engine == "custom" ? 0.5...3.0 : local ? 0.5...2.0 : 0.7...3.0,
                     step: 0.05, display: String(format: "%.2f×", presentation.values.speed))
                 SettingsValueSlider(title: "Sentence pause", detail: "Time between sentences.",
                     value: presentation.binding(\.sentencePause, action: "pause"),
@@ -740,6 +874,24 @@ private struct JustAloudSettingsView: View {
         .formStyle(.grouped)
     }
 
+    private var providerGuide: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Tell your coding agent which provider to use, then paste this setup prompt. Or open the Provider Kit to install an adapter yourself.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button(providerPromptCopied ? "Copied" : "Copy Agent Prompt") {
+                    providerPromptCopied = presentation.copyProviderPrompt()
+                }
+                Button("Open Provider Kit", action: presentation.openProviderKit)
+                Button("Provider Folder", action: presentation.openProviderFolder)
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 5)
+    }
+
     private var voiceSettings: some View {
         Form {
             if !local {
@@ -767,6 +919,11 @@ private struct JustAloudSettingsView: View {
                     ForEach(presentation.values.localVoices) { voice in
                         voiceRow(voice, selected: presentation.values.localVoice, action: "localVoice")
                     }
+                }
+            }
+            if presentation.values.engine == "custom" {
+                Section("Custom provider") {
+                    Text("The selected provider configures its voice.")
                 }
             }
             if presentation.values.engine == "macos" ||
@@ -862,8 +1019,16 @@ private struct JustAloudSettingsView: View {
                         .tag(ShortcutPressCount.single)
                     Text(presentation.values.shortcutIsDefault ? "Double tap" : "Double press")
                         .tag(ShortcutPressCount.double)
+                    if !presentation.values.shortcutIsDefault {
+                        Text("Hold").tag(ShortcutPressCount.hold)
+                    }
                 }
                 .pickerStyle(.segmented)
+                if presentation.values.shortcutIsDefault {
+                    LabeledContent("Hold Right Shift", value: "Read until released")
+                } else if presentation.shortcutPressCount == .hold {
+                    LabeledContent("Release shortcut", value: "Stop reading")
+                }
                 HStack {
                     if #available(macOS 26.0, *) {
                         Button("Change shortcut…", action: presentation.changeShortcut)
@@ -879,7 +1044,7 @@ private struct JustAloudSettingsView: View {
                 Text("Keyboard shortcut")
             } footer: {
                 if presentation.values.shortcutIsDefault {
-                    Text("Hold Right Shift to read. During playback, tap once to pause or resume.")
+                    Text("During playback, tap Right Shift once to pause or resume.")
                 }
             }
             Section {
@@ -895,6 +1060,28 @@ private struct JustAloudSettingsView: View {
     }
 
     private var generalSettings: some View {
+        ScrollViewReader { proxy in
+            generalForm
+                .onAppear {
+                    if presentation.aboutRequest > 0 {
+                        DispatchQueue.main.async { proxy.scrollTo("about", anchor: .bottom) }
+                    }
+                }
+                .onChange(of: presentation.aboutRequest) { _ in
+                    proxy.scrollTo("about", anchor: .bottom)
+                }
+                .task(id: presentation.pane) {
+                    guard presentation.pane == .general else { return }
+                    while !Task.isCancelled {
+                        await MainActor.run { presentation.refreshCredits() }
+                        do { try await Task.sleep(nanoseconds: 60_000_000_000) }
+                        catch { return }
+                    }
+                }
+        }
+    }
+
+    private var generalForm: some View {
         Form {
             Section("Startup") {
                 Toggle("Open at Login", isOn: Binding(
@@ -905,6 +1092,7 @@ private struct JustAloudSettingsView: View {
                 }
             }
             Section("ElevenLabs") {
+                settingsCreditUsage
                 LabeledContent("API key") {
                     Button("Manage…", action: presentation.manageKey)
                 }
@@ -914,12 +1102,107 @@ private struct JustAloudSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Section("Application") {
-                Button("Restart Just Aloud", action: presentation.restartApp)
-                Button("Quit Just Aloud") { NSApp.terminate(nil) }
+                HStack(alignment: .center, spacing: 10) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .frame(width: 32, height: 32)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Just Aloud").fontWeight(.medium)
+                        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                            Text("Version \(version)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                    Spacer(minLength: 16)
+                    HStack(spacing: 10) {
+                        Button(action: presentation.restartApp) {
+                            Label("Restart", systemImage: "arrow.clockwise")
+                        }
+                        .accessibilityLabel("Restart Just Aloud")
+                        Button { NSApp.terminate(nil) } label: {
+                            Label("Quit", systemImage: "power")
+                        }
+                        .accessibilityLabel("Quit Just Aloud")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                }
             }
+            Section("About") {
+                LabeledContent("Copyright") {
+                    Text("© 2026 Kian Konrad").textSelection(.enabled)
+                }
+                LabeledContent("Based on") {
+                    Text("Speak11 by Stefano Martiniani").textSelection(.enabled)
+                }
+                LabeledContent("Project") {
+                    HStack(spacing: 12) {
+                        Link("Source Code", destination: URL(string: "https://github.com/Kian-hdr/just-aloud")!)
+                        Link("License", destination: URL(string: "https://raw.githubusercontent.com/Kian-hdr/just-aloud/main/LICENSE")!)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .id("about")
         }
         .formStyle(.grouped)
     }
+
+    private var settingsCreditUsage: some View {
+        let usage = presentation.creditUsage
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Credit usage").font(.headline)
+                Spacer()
+                if let used = usage.used, let summary = CreditUsageResponse.usageSummary(used: used, limit: usage.limit) {
+                    Text(summary).font(.callout.weight(.medium)).monospacedDigit()
+                }
+            }
+            if let used = usage.used {
+                if let fraction = CreditUsageResponse.fractionUsed(used: used, limit: usage.limit) {
+                    ProgressView(value: fraction)
+                        .progressViewStyle(.linear)
+                        .controlSize(.large)
+                        .accessibilityLabel("Credits used")
+                }
+                HStack(spacing: 16) {
+                    creditMetric("Used", amount: used)
+                    creditMetric("Remaining", amount: usage.remaining)
+                    creditMetric("Allowance", amount: usage.limit)
+                }
+                HStack {
+                    if let nextReset = usage.nextReset {
+                        Text("Resets \(nextReset.formatted(date: .abbreviated, time: .shortened))")
+                    }
+                    Spacer()
+                    if let fetchedAt = usage.fetchedAt {
+                        let time = fetchedAt.formatted(date: usage.stale ? .abbreviated : .omitted, time: .shortened)
+                        Text(usage.stale ? "Last verified \(time)" : "Updated \(time)")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else {
+                Text(usage.status).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func creditMetric(_ title: String, amount: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(amount?.formatted(CreditUsageResponse.displayNumber) ?? "—")
+                .font(.headline.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
 
 }
 
@@ -963,6 +1246,7 @@ private struct JustAloudSettingsView: View {
 
     // Credits cache (fetched from ElevenLabs API)
     private var cachedCredits: (used: Int, limit: Int?, fetchedAt: Date)?
+    private var cachedCreditReset: Date?
     private var creditsRefreshFailed = false
     private var creditsFailureLabel: String?
     private var creditsTask: URLSessionDataTask?
@@ -978,10 +1262,11 @@ private struct JustAloudSettingsView: View {
     #endif
     private var voiceNameFetchesInFlight = Set<String>()
     private var voiceNameFetchFailures = Set<String>()
-    private var aboutWindow: NSWindow?
     private var welcomeWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var settingsPresentation: SettingsPresentation?
+    private var cloudVoiceIndicators: [String: NSImageView] = [:]
+    private var cloudVoiceSelectionButtons: [VoiceActionButton] = []
 
     // TTS daemon process (managed mode — started by this app)
     private var ttsDaemonProcess: Process?
@@ -1061,7 +1346,11 @@ private struct JustAloudSettingsView: View {
     // Opening the app again from Finder should reveal its controls, not appear
     // to do nothing just because this is a menu-bar-only application.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { showPlaybackControls() }
+        if settingsWindow?.isMiniaturized == true {
+            showSettings()
+        } else if !flag {
+            showPlaybackControls()
+        }
         return true
     }
 
@@ -1442,7 +1731,7 @@ private struct JustAloudSettingsView: View {
         guard AXIsProcessTrusted() else { return }
         guard globalTap == nil else { return }  // already installed
 
-        let mask = [CGEventType.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+        let mask = [CGEventType.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
             .reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         let tap  = CGEvent.tapCreate(
             tap:              .cgSessionEventTap,
@@ -1900,6 +2189,33 @@ private struct JustAloudSettingsView: View {
         check(!shortcutPresses.register(at: 2), "recorded double press expires")
         shortcutPresses.reset()
         check(!shortcutPresses.register(at: 2.1), "reset cancels pending recorded press")
+        var recordedHold = RecordedShortcutHold()
+        let customShortcut = PlaybackShortcut(keyCode: 105, modifierBits: CGEventFlags.maskControl.rawValue, label: "⌃F13")
+        func recordedEvent(_ type: CGEventType, _ code: Int64 = 105, _ flags: CGEventFlags = .maskControl,
+                           autorepeat: Bool = false) -> (consume: Bool, action: RightShiftAction?) {
+            recordedHold.update(type: type, code: code, flags: flags, autorepeat: autorepeat, shortcut: customShortcut)
+        }
+        var recorded = recordedEvent(.keyDown, autorepeat: true)
+        check(recorded.consume && recorded.action == nil, "autorepeat cannot start a recorded hold")
+        recorded = recordedEvent(.keyDown)
+        check(recorded.consume && recorded.action == .beginHold, "recorded hold starts on key down")
+        recorded = recordedEvent(.keyDown, autorepeat: true)
+        check(recorded.consume && recorded.action == nil, "autorepeat cannot restart a recorded hold")
+        recorded = recordedEvent(.keyUp, 105, [])
+        check(recorded.consume && recorded.action == .endHold, "recorded key release ends hold after modifiers change")
+        check(recordedEvent(.keyUp).action == nil, "duplicate key up cannot stop another session")
+        _ = recordedEvent(.keyDown)
+        recorded = recordedEvent(.flagsChanged, 59, [])
+        check(!recorded.consume && recorded.action == .endHold, "releasing a required modifier ends the recorded hold")
+        recorded = recordedEvent(.keyUp, 105, [])
+        check(recorded.consume && recorded.action == nil, "key up after chord cancellation is consumed once")
+        _ = recordedEvent(.keyDown)
+        recorded = recordedEvent(.keyDown, 53, [])
+        check(!recorded.consume && recorded.action == .endHold, "Escape cancels a recorded hold and reaches the front app")
+        _ = recordedEvent(.keyUp, 105, [])
+        _ = recordedEvent(.keyDown)
+        check(recordedHold.reset() == .endHold && recordedHold.reset() == nil,
+              "reset cancels a recorded hold once")
         tap.reset()
         check(shiftTap(2) == nil && shiftTap(3) == nil, "expired double tap does not start")
         tap.reset()
@@ -2209,7 +2525,8 @@ private struct JustAloudSettingsView: View {
             if completed.contains(requested) {
                 queuedDownload = nil
                 exportRecording(requested)
-            } else if !sessions.contains(requested) {
+            } else if !sessions.contains(requested) || (requested != activeSession &&
+                ((try? requested.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) <= cutoff) {
                 queuedDownload = nil
                 showDownloadNotice("Recording was not completed. No download was saved.")
             }
@@ -2404,6 +2721,13 @@ private struct JustAloudSettingsView: View {
         downloadRecording()
         waitForExport()
         check(try fm.contentsOfDirectory(atPath: downloadPath).count == 2)
+        let queuedOrphan = try session("queued-orphan", complete: false)
+        refreshRecordings()
+        downloadRecording()
+        check(queuedDownload == queuedOrphan)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3601)], ofItemAtPath: queuedOrphan.path)
+        refreshRecordings()
+        check(queuedDownload == nil && !fm.fileExists(atPath: queuedOrphan.path))
         try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3601)],
                              ofItemAtPath: pending.appendingPathComponent("complete").path)
         let abandoned = try session("abandoned", complete: false)
@@ -2638,6 +2962,7 @@ private struct JustAloudSettingsView: View {
     private weak var creditsMenuItem: NSMenuItem?
     private weak var creditsStatusLabel: NSTextField?
     private weak var creditsMeter: NSProgressIndicator?
+    private weak var creditsPercentage: NSTextField?
 
     private func rebuildMenu() {
         if let statusItem { statusItem.menu = buildPlaybackMenu() }
@@ -2651,10 +2976,19 @@ private struct JustAloudSettingsView: View {
         menu.addItem(buildMediaControlsItem())
         menu.addItem(.separator())
 
-        let voices = NSMenuItem(title: "Voice Settings…", action: #selector(showVoiceSettings), keyEquivalent: "")
-        voices.target = self
-        menu.addItem(voices)
-        if !["local", "macos"].contains(config.ttsBackend) {
+        if config.ttsBackend == "local" || config.ttsBackend == "auto" || config.ttsBackend == "elevenlabs" {
+            let submenu = NSMenu()
+            let voiceItems = config.ttsBackend == "local" ? buildLocalVoiceItems() : buildVoiceItems()
+            voiceItems.forEach { submenu.addItem($0) }
+            submenu.addItem(.separator())
+            let manage = NSMenuItem(title: "Manage Voices…", action: #selector(showVoiceSettings), keyEquivalent: "")
+            manage.target = self
+            submenu.addItem(manage)
+            let voices = NSMenuItem(title: "Voice", action: nil, keyEquivalent: "")
+            voices.submenu = submenu
+            menu.addItem(voices)
+        }
+        if !["local", "macos", "custom"].contains(config.ttsBackend) {
             menu.addItem(buildElSpeedSliderItem())
         }
 
@@ -2666,13 +3000,6 @@ private struct JustAloudSettingsView: View {
         menu.addItem(buildCreditsStatusItem())
         menu.addItem(settingsMenuItem())
 
-        // Permission setup stays in the welcome window, not as a persistent
-        // warning in the everyday playback menu.
-        let about = NSMenuItem(title: "About Just Aloud",
-                               action: #selector(showAbout),
-                               keyEquivalent: "")
-        about.target = self
-        menu.addItem(about)
         menu.addItem(.separator())
 
         let quit = NSMenuItem(title: "Quit Just Aloud",
@@ -2702,7 +3029,7 @@ private struct JustAloudSettingsView: View {
             window = existing
         } else {
             let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 590, height: 580),
-                                styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
+                                styleMask: [.titled, .closable, .miniaturizable, .resizable, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
             panel.becomesKeyOnlyIfNeeded = false
             panel.hidesOnDeactivate = false
@@ -2713,7 +3040,6 @@ private struct JustAloudSettingsView: View {
             window.isRestorable = false
             window.tabbingMode = .disallowed
             window.contentMinSize = NSSize(width: 580, height: 420)
-            window.contentMaxSize = NSSize(width: 680, height: 680)
             window.delegate = self
             // A menu-bar Settings panel belongs to the Space that invoked it.
             window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -2725,6 +3051,7 @@ private struct JustAloudSettingsView: View {
         let bounds = settingsSizeLimits(for: window, on: screen)
         window.minSize = bounds.minimum
         window.maxSize = bounds.maximum
+        if window.isMiniaturized { window.deminiaturize(nil) }
         if window.isVisible && window.isOnActiveSpace {
             window.makeKeyAndOrderFront(nil)
             return
@@ -2740,6 +3067,69 @@ private struct JustAloudSettingsView: View {
         window.makeKeyAndOrderFront(nil)
     }
 
+    private func installedProviders() -> [SettingsOption] {
+        let fileManager = FileManager.default
+        let linkKeys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey]
+        func owned(_ url: URL, directory: Bool) -> Bool {
+            guard let values = try? url.resourceValues(forKeys: linkKeys), values.isSymbolicLink == false,
+                  (directory ? values.isDirectory : values.isRegularFile) == true,
+                  let owner = (try? fileManager.attributesOfItem(atPath: url.path)[.ownerAccountID]) as? NSNumber
+            else { return false }
+            return owner.uint32Value == getuid()
+        }
+        guard owned(customProviderRoot, directory: true),
+              let directories = try? fileManager.contentsOfDirectory(at: customProviderRoot,
+                  includingPropertiesForKeys: Array(linkKeys), options: .skipsHiddenFiles)
+        else { return [] }
+        return directories.compactMap { directory -> SettingsOption? in
+            let id = directory.lastPathComponent
+            let launcher = directory.appendingPathComponent("synthesize")
+            guard validProviderID(id), owned(directory, directory: true),
+                  owned(launcher, directory: false), fileManager.isExecutableFile(atPath: launcher.path)
+            else { return nil }
+            let nameFile = directory.appendingPathComponent("name.txt")
+            let name: String?
+            if owned(nameFile, directory: false),
+               let size = (try? fileManager.attributesOfItem(atPath: nameFile.path)[.size]) as? NSNumber,
+               size.intValue <= 256 {
+                name = try? String(contentsOf: nameFile, encoding: .utf8)
+            } else {
+                name = nil
+            }
+            let title = name?.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines).first
+            return SettingsOption(id: id, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? id)
+        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    private func openProviderFolder() {
+        do {
+            try FileManager.default.createDirectory(at: customProviderRoot, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            NSWorkspace.shared.open(customProviderRoot)
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Couldn’t open the provider folder"
+            alert.informativeText = error.localizedDescription
+            if let settingsWindow { alert.beginSheetModal(for: settingsWindow) }
+        }
+    }
+
+    private func openProviderKit() {
+        if let kit = Bundle.main.resourceURL?.appendingPathComponent("Provider_Kit"),
+           FileManager.default.fileExists(atPath: kit.path) {
+            NSWorkspace.shared.open(kit)
+        }
+    }
+
+    private func copyProviderPrompt() -> Bool {
+        guard let kit = Bundle.main.resourceURL?.appendingPathComponent("Provider_Kit"),
+              let template = try? String(contentsOf: kit.appendingPathComponent("AGENT_PROMPT.txt"), encoding: .utf8)
+        else { return false }
+        let prompt = template.replacingOccurrences(of: "@PROVIDER_KIT_PATH@", with: kit.path)
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(prompt, forType: .string)
+    }
+
     private func refreshSettingsPresentation() {
         guard let presentation = settingsPresentation else { return }
         let pressCount = playbackShortcut.usesRightShift ? rightShiftPressCount : recordedShortcutPressCount
@@ -2751,12 +3141,17 @@ private struct JustAloudSettingsView: View {
         let localVoices = kokoroVoices.map { SettingsOption(id: $0.id, title: $0.name) }
         let local = config.ttsBackend == "local"
         let voice = local ? config.localVoice : config.voiceId
-        let speed = local ? config.localSpeed : config.ttsBackend == "macos"
-            ? config.macOSSpeed : config.speed * config.playbackSpeed
+        let speed: Double
+        switch config.ttsBackend {
+        case "local": speed = config.localSpeed
+        case "macos": speed = config.macOSSpeed
+        case "custom": speed = config.customSpeed
+        default: speed = config.speed * config.playbackSpeed
+        }
         let snapshot = SettingsSnapshot(engine: config.ttsBackend, model: config.modelId,
             voice: voice, voices: local ? localVoices : voices, localVoices: localVoices,
             localVoice: config.localVoice, language: config.speechLanguage, fallbackEngine: config.fallbackEngine,
-            kokoroInstalled: isLocalInstalled, speed: speed,
+            kokoroInstalled: isLocalInstalled, providers: installedProviders(), provider: config.customProviderID, speed: speed,
             stability: config.modelId == "eleven_v3" ? (config.stability * 2).rounded() / 2 : config.stability,
             similarity: config.similarityBoost, sentencePause: Double(config.sentencePause),
             loginEnabled: openAtLoginState == .on, loginNeedsApproval: openAtLoginState == .mixed,
@@ -2771,6 +3166,12 @@ private struct JustAloudSettingsView: View {
             let presentation = SettingsPresentation()
             presentation.select = { [weak self] name, value in self?.applySettingsSelection(name, value: value) }
             presentation.manageKey = { [weak self] in self?.manageAPIKey() }
+            presentation.refreshCredits = { [weak self] in
+                guard let self, self.settingsWindow?.isVisible == true,
+                      self.settingsWindow?.isMiniaturized == false,
+                      self.settingsWindow?.isOnActiveSpace == true else { return }
+                self.fetchCredits()
+            }
             presentation.changeShortcut = { [weak self] in self?.recordPlaybackShortcut() }
             presentation.setShortcutPressCount = { [weak self] count in self?.setShortcutPressCount(count) }
             presentation.resetShortcut = { [weak self] in self?.restoreDefaultShortcuts() }
@@ -2780,6 +3181,9 @@ private struct JustAloudSettingsView: View {
             presentation.testFallback = { [weak self] in self?.testOfflineVoice() }
             presentation.openKeyboardAccess = { [weak self] in self?.requestAccessibility() }
             presentation.restartApp = { [weak self] in self?.restartApplication() }
+            presentation.openProviderFolder = { [weak self] in self?.openProviderFolder() }
+            presentation.openProviderKit = { [weak self] in self?.openProviderKit() }
+            presentation.copyProviderPrompt = { [weak self] in self?.copyProviderPrompt() ?? false }
             presentation.toggleLogin = { [weak self] in
                 self?.toggleOpenAtLogin()
                 self?.refreshSettingsPresentation()
@@ -2792,9 +3196,11 @@ private struct JustAloudSettingsView: View {
             window.contentView = hosting
         }
         refreshSettingsPresentation()
+        renderCreditsStatus()
     }
 
     private func setShortcutPressCount(_ count: ShortcutPressCount) {
+        guard !playbackShortcut.usesRightShift || count != .hold else { return }
         resetShortcutGestures()
         if playbackShortcut.usesRightShift {
             rightShiftPressCount = count
@@ -2814,8 +3220,9 @@ private struct JustAloudSettingsView: View {
         setPlaybackShortcut(.standard)
     }
 
-    private func resetShortcutGestures() {
+    fileprivate func resetShortcutGestures() {
         if let action = rightShiftTap.reset() { handleRightShift(action) }
+        if let action = recordedShortcutHold.reset() { handleRightShift(action) }
         recordedDoublePress.reset()
         scheduleRightShiftHold()
     }
@@ -2866,6 +3273,11 @@ private struct JustAloudSettingsView: View {
         switch name {
         case "engine": pickBackend(selection)
         case "model": pickModel(selection)
+        case "provider":
+            guard config.ttsBackend == "custom", installedProviders().contains(where: { $0.id == value }) else { return }
+            config.customProviderID = value
+            config.save()
+            scheduleRespeak()
         case "localVoice":
             guard kokoroVoices.contains(where: { $0.id == value }) else { return }
             pickLocalVoice(selection)
@@ -2888,6 +3300,11 @@ private struct JustAloudSettingsView: View {
             else { selectCloudVoice(value) }
         case "speed":
             if config.ttsBackend == "local" { pickLocalSpeed(selection) }
+            else if config.ttsBackend == "custom", let speed = Double(value) {
+                config.customSpeed = min(max(speed, 0.5), 3)
+                config.save()
+                scheduleRespeak()
+            }
             else if config.ttsBackend == "macos", let speed = Double(value) {
                 config.macOSSpeed = min(max(speed, 0.5), 2)
                 config.save()
@@ -2908,14 +3325,21 @@ private struct JustAloudSettingsView: View {
         let item = NSMenuItem(title: "Credits", action: nil, keyEquivalent: "")
         item.tag = 999
         item.isEnabled = false
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 52))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 58))
 
-        let heading = NSTextField(labelWithString: "ElevenLabs credits")
+        let heading = NSTextField(labelWithString: "ElevenLabs usage")
         heading.font = .systemFont(ofSize: 11, weight: .semibold)
-        heading.frame = NSRect(x: 18, y: 32, width: 244, height: 15)
+        heading.frame = NSRect(x: 18, y: 38, width: 149, height: 15)
         view.addSubview(heading)
 
-        let meter = NSProgressIndicator(frame: NSRect(x: 18, y: 19, width: 244, height: 9))
+        let percentage = NSTextField(labelWithString: "")
+        percentage.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        percentage.alignment = .right
+        percentage.frame = NSRect(x: 176, y: 38, width: 86, height: 15)
+        percentage.setAccessibilityElement(false)
+        view.addSubview(percentage)
+
+        let meter = NSProgressIndicator(frame: NSRect(x: 18, y: 24, width: 244, height: 9))
         meter.style = .bar
         meter.isIndeterminate = false
         meter.controlSize = .small
@@ -2924,9 +3348,9 @@ private struct JustAloudSettingsView: View {
         view.addSubview(meter)
 
         let label = NSTextField(labelWithString: "")
-        label.frame = NSRect(x: 18, y: 3, width: 244, height: 15)
-        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        label.textColor = .secondaryLabelColor
+        label.frame = NSRect(x: 18, y: 3, width: 244, height: 18)
+        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        label.textColor = .labelColor
         label.lineBreakMode = .byTruncatingTail
         label.autoresizingMask = [.width]
         view.addSubview(label)
@@ -2934,11 +3358,149 @@ private struct JustAloudSettingsView: View {
         creditsMenuItem = item
         creditsStatusLabel = label
         creditsMeter = meter
+        creditsPercentage = percentage
         renderCreditsStatus()
         return item
     }
 
     // MARK: Menu builders
+
+    private func buildVoiceItems() -> [NSMenuItem] {
+        cloudVoiceIndicators.removeAll()
+        cloudVoiceSelectionButtons.removeAll()
+        var items = knownVoices.map { voice in
+            defaultVoiceItem(id: voice.id, name: voice.name, on: voice.id == config.voiceId)
+        }
+        items.append(contentsOf: config.customVoiceIds.map { id in
+            customVoiceItem(id: id, name: config.customVoiceNames[id], on: id == config.voiceId)
+        })
+        return items
+    }
+
+    private func defaultVoiceItem(id: String, name: String, on: Bool) -> NSMenuItem {
+        let menuItem = NSMenuItem()
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: 344, height: 28))
+
+        let indicator = NSImageView(frame: NSRect(x: 16, y: 7, width: 14, height: 14))
+        indicator.image = voiceRadioImage(active: on)
+        indicator.contentTintColor = on ? .controlAccentColor : .tertiaryLabelColor
+        indicator.imageScaling = .scaleProportionallyDown
+        row.addSubview(indicator)
+        cloudVoiceIndicators[id] = indicator
+
+        let nameLabel = NSTextField(labelWithString: name)
+        nameLabel.frame = NSRect(x: 38, y: 5, width: 286, height: 18)
+        nameLabel.font = NSFont.menuFont(ofSize: 13)
+        nameLabel.textColor = .labelColor
+        nameLabel.lineBreakMode = .byTruncatingTail
+        row.addSubview(nameLabel)
+
+        let selectButton = VoiceActionButton(frame: NSRect(x: 10, y: 0, width: 324, height: 28))
+        selectButton.voiceId = id
+        selectButton.target = self
+        selectButton.action = #selector(pickCloudVoice(_:))
+        selectButton.isBordered = false
+        selectButton.title = ""
+        selectButton.toolTip = "Use \(name)"
+        selectButton.setAccessibilityLabel("\(on ? "Active" : "Inactive") voice \(name)")
+        row.addSubview(selectButton)
+        cloudVoiceSelectionButtons.append(selectButton)
+
+        menuItem.view = row
+        return menuItem
+    }
+
+    private func customVoiceItem(id: String, name: String?, on: Bool) -> NSMenuItem {
+        let menuItem = NSMenuItem()
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: 344, height: 28))
+
+        let displayName: String
+        if let name, !name.isEmpty {
+            displayName = name
+        } else if voiceNameFetchesInFlight.contains(id) {
+            displayName = "Fetching voice name…"
+        } else {
+            displayName = "Voice name unavailable"
+        }
+        let indicator = NSImageView(frame: NSRect(x: 16, y: 7, width: 14, height: 14))
+        indicator.image = voiceRadioImage(active: on)
+        indicator.contentTintColor = on ? .controlAccentColor : .tertiaryLabelColor
+        indicator.imageScaling = .scaleProportionallyDown
+        row.addSubview(indicator)
+        cloudVoiceIndicators[id] = indicator
+
+        let nameLabel = NSTextField(labelWithString: displayName)
+        nameLabel.frame = NSRect(x: 38, y: 5, width: 238, height: 18)
+        nameLabel.font = NSFont.menuFont(ofSize: 13)
+        nameLabel.textColor = .labelColor
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.toolTip = displayName
+        row.addSubview(nameLabel)
+
+        let selectButton = VoiceActionButton(frame: NSRect(x: 10, y: 0, width: 266, height: 28))
+        selectButton.voiceId = id
+        selectButton.target = self
+        selectButton.action = #selector(pickCloudVoice(_:))
+        selectButton.isBordered = false
+        selectButton.title = ""
+        selectButton.toolTip = "Use \(displayName)"
+        selectButton.setAccessibilityLabel(
+            "\(on ? "Active" : "Inactive") voice \(displayName), ID \(id)")
+        row.addSubview(selectButton)
+        cloudVoiceSelectionButtons.append(selectButton)
+
+        let copyButton = VoiceActionButton(frame: NSRect(x: 280, y: 2, width: 24, height: 24))
+        copyButton.voiceId = id
+        copyButton.target = self
+        copyButton.action = #selector(copyVoiceFromMenu(_:))
+        copyButton.isBordered = false
+        copyButton.contentTintColor = .secondaryLabelColor
+        copyButton.title = ""
+        copyButton.image = NSImage(
+            systemSymbolName: "doc.on.doc",
+            accessibilityDescription: "Copy voice ID")
+        copyButton.imagePosition = .imageOnly
+        copyButton.toolTip = "Copy ID for \(displayName)"
+        copyButton.setAccessibilityLabel("Copy ID for \(displayName)")
+        row.addSubview(copyButton)
+
+        let removeButton = VoiceActionButton(frame: NSRect(x: 308, y: 2, width: 20, height: 24))
+        removeButton.voiceId = id
+        removeButton.target = self
+        removeButton.action = #selector(removeVoiceFromMenu(_:))
+        removeButton.isBordered = false
+        removeButton.image = NSImage(
+            systemSymbolName: "xmark.circle.fill",
+            accessibilityDescription: "Remove custom voice")
+        removeButton.imagePosition = .imageOnly
+        removeButton.contentTintColor = .tertiaryLabelColor
+        removeButton.toolTip = "Remove \(displayName)"
+        removeButton.setAccessibilityLabel("Remove voice \(displayName)")
+        row.addSubview(removeButton)
+
+        menuItem.view = row
+        return menuItem
+    }
+
+    private func buildLocalVoiceItems() -> [NSMenuItem] {
+        kokoroVoices.map { v in
+            let item = NSMenuItem(title: v.name, action: #selector(pickLocalVoice(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = v.id
+            item.state = v.id == config.localVoice ? .on : .off
+            return item
+        }
+    }
+
+    private func voiceRadioImage(active: Bool) -> NSImage? {
+        let size = NSImage.SymbolConfiguration(pointSize: 9, weight: .medium)
+        let color = NSImage.SymbolConfiguration(
+            paletteColors: [active ? .controlAccentColor : .tertiaryLabelColor])
+        return NSImage(
+            systemSymbolName: active ? "circle.inset.filled" : "circle",
+            accessibilityDescription: active ? "Active" : "Inactive")?
+            .withSymbolConfiguration(size.applying(color))
+    }
 
     private func buildElSpeedSliderItem() -> NSMenuItem {
         let menuItem = NSMenuItem()
@@ -3067,19 +3629,30 @@ private struct JustAloudSettingsView: View {
         fetchCredits()
         check(CreditUsageStubProtocol.recordedRequests.count == 1, "overlapping opens coalesce")
         check(creditsStatusLabel?.stringValue == "Checking credits…", "first refresh has a loading state")
-        CreditUsageStubProtocol.finish(json: #"{"character_count":12450,"character_limit":30000}"#)
+        CreditUsageStubProtocol.finish(json: #"{"character_count":12450,"character_limit":30000,"next_character_count_reset_unix":1800000000}"#)
         waitFor { creditsTask == nil }
-        check(creditsStatusLabel?.stringValue == "17,550 / 30,000 left", "remaining credits and exact allowance")
-        check(creditsMeter?.doubleValue == 0.585 && creditsMeter?.isHidden == false, "meter fills to the remaining fraction")
+        check(creditsStatusLabel?.stringValue == "17,550 credits left", "exact remaining credits")
+        check(creditsMeter?.doubleValue == 0.415 && creditsMeter?.isHidden == false, "meter fills as credits are used")
+        check(creditsPercentage?.stringValue == "42% used", "readable usage percentage")
+        settingsPresentation = SettingsPresentation()
+        renderCreditsStatus()
+        check(settingsPresentation?.creditUsage.used == 12450 &&
+              settingsPresentation?.creditUsage.remaining == 17550 &&
+              settingsPresentation?.creditUsage.limit == 30000, "expanded Settings receives the same live balance")
+        check(settingsPresentation?.creditUsage.nextReset == Date(timeIntervalSince1970: 1800000000),
+              "expanded Settings shows the provider reset date")
+        check(CreditUsageResponse.fractionUsed(used: 0, limit: 100) == 0 &&
+              CreditUsageResponse.fractionUsed(used: 100, limit: 100) == 1 &&
+              CreditUsageResponse.fractionUsed(used: 125, limit: 100) == 1, "usage grows to a full meter without overflowing")
         check(!creditsRefreshFailed, "success clears stale state")
         let cachedAt = cachedCredits!.fetchedAt
         fetchCredits()
-        check(creditsStatusLabel?.stringValue == "17,550 / 30,000 left", "cache shown synchronously")
+        check(creditsStatusLabel?.stringValue == "17,550 credits left", "cache shown synchronously")
         waitFor { CreditUsageStubProtocol.pendingCount == 1 }
         check(CreditUsageStubProtocol.recordedRequests.count == 2, "fresh cache still refreshes on next open")
         CreditUsageStubProtocol.finish(status: 503)
         waitFor { creditsTask == nil }
-        check(creditsStatusLabel?.stringValue == "17,550 / 30,000 left · Last known", "failed refresh retains stale balance")
+        check(creditsStatusLabel?.stringValue == "17,550 credits left · Last known", "failed refresh retains stale balance")
         check(cachedCredits?.fetchedAt == cachedAt, "failure preserves last successful timestamp")
         for json in ["broken", #"{"character_count":-1,"character_limit":100}"#,
                      #"{"character_count":true,"character_limit":100}"#,
@@ -3097,11 +3670,11 @@ private struct JustAloudSettingsView: View {
         waitFor { creditsTask == nil }
         check(cachedCredits?.used == 12450 && creditsRefreshFailed, "timeout retains stale cache")
         for (json, expected) in [
-            (#"{"character_count":0,"character_limit":0}"#, "0 / 0 left"),
+            (#"{"character_count":0,"character_limit":0}"#, "0 credits left"),
             (#"{"character_count":50}"#, "Allowance unavailable"),
             (#"{"character_count":50,"character_limit":null}"#, "Allowance unavailable"),
-            (#"{"character_count":125,"character_limit":100}"#, "0 / 100 left"),
-            (#"{"character_count":1,"character_limit":3}"#, "2 / 3 left")
+            (#"{"character_count":125,"character_limit":100}"#, "0 credits left"),
+            (#"{"character_count":1,"character_limit":3}"#, "2 credits left")
         ] {
             fetchCredits()
             waitFor { CreditUsageStubProtocol.pendingCount == 1 }
@@ -3170,7 +3743,7 @@ private struct JustAloudSettingsView: View {
                 check(measured <= label.frame.width, "compact balance and stale state fit on one line")
                 check(creditsMenuItem?.view?.frame.width == 280, "credit status never widens the popover")
                 check(creditsMenuItem?.title == "Credits", "native menu title cannot widen the popover")
-                check(label.textColor == .secondaryLabelColor, "semantic subdued color")
+                check(label.textColor == .labelColor, "remaining balance has primary text contrast")
                 check(!label.isEditable && !label.isSelectable, "read-only status")
                 check(label.accessibilityLabel()?.contains("999,999,999") == true, "accessible exact balance")
                 check(label.toolTip?.contains("999,999,999") == true, "hover reveals exact balance")
@@ -3184,7 +3757,7 @@ private struct JustAloudSettingsView: View {
                 renderCreditsStatus()
                 let label = creditsStatusLabel!
                 check(label.frame.width == 244, "extreme balances do not widen the menu")
-                check(label.accessibilityLabel() == "ElevenLabs credits, " + CreditUsageResponse.title(used: used, limit: limit, stale: stale),
+                check(label.accessibilityLabel()?.contains(CreditUsageResponse.title(used: used, limit: limit, stale: stale)) == true,
                       "compact visual balance retains exact accessible values")
                 check(creditsMeter?.isHidden == false, "positive allowance has a visual meter")
             }
@@ -3232,7 +3805,8 @@ private struct JustAloudSettingsView: View {
             let settingsCommand = menu.item(withTitle: "Settings")!
             check(settingsCommand.submenu == nil && settingsCommand.action == #selector(showSettings), "Settings opens a window directly")
             check(settingsCommand.keyEquivalent == ",", "standard Settings shortcut")
-            check(titles(menu).suffix(3) == ["Settings", "About Just Aloud", "Quit Just Aloud"], "app commands grouped")
+            check(titles(menu).suffix(2) == ["Settings", "Quit Just Aloud"], "app commands grouped")
+            check(menu.item(withTitle: "About Just Aloud") == nil, "About lives in General Settings")
             for title in ["Speech Engine", "Backend", "Model", "Stability", "Similarity", "API Key…", "Open at Login"] {
                 check(menu.item(withTitle: title) == nil, "configuration not at root: \(title)")
             }
@@ -3251,10 +3825,10 @@ private struct JustAloudSettingsView: View {
                 creditsRefreshFailed = false
                 renderCreditsStatus()
                 check(menu.item(withTag: 999)?.title == "Credits", "main status does not change native menu width")
-                check(creditsStatusLabel?.stringValue == "75 / 100 left", "visible status label updates")
+                check(creditsStatusLabel?.stringValue == "75 credits left", "visible status label updates")
                 cachedCredits = (used: 40, limit: 100, fetchedAt: Date())
                 let reopened = buildPlaybackMenu()
-                check(reopened.item(withTag: 999)?.title == "Credits" && creditsStatusLabel?.stringValue == "60 / 100 left", "cached credits survive rebuild")
+                check(reopened.item(withTag: 999)?.title == "Credits" && creditsStatusLabel?.stringValue == "60 credits left", "cached credits survive rebuild")
             }
         }
         settingsWindow = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 590, height: 580),
@@ -3292,11 +3866,25 @@ private struct JustAloudSettingsView: View {
         check(settingsPresentation!.addVoice("  Offline_Test-Voice  ") == nil &&
               Config.load().customVoiceIds.contains("Offline_Test-Voice"), "valid custom voice saves from Settings")
         check(settingsPresentation!.values.voice == "Offline_Test-Voice", "new custom voice is immediately selected")
+        let provider = customProviderRoot.appendingPathComponent("fixture-speaker", isDirectory: true)
+        try! FileManager.default.createDirectory(at: provider, withIntermediateDirectories: true)
+        let launcher = provider.appendingPathComponent("synthesize")
+        check(FileManager.default.createFile(atPath: launcher.path, contents: Data(), attributes: [.posixPermissions: 0o700]),
+              "create a test-only provider executable")
+        try! "Fixture Speaker".write(to: provider.appendingPathComponent("name.txt"), atomically: true, encoding: .utf8)
+        refreshSettingsPresentation()
+        check(settingsPresentation!.values.providers.first?.title == "Fixture Speaker", "owned provider is discovered in Settings")
+        settingsPresentation!.select("engine", "custom")
+        check(Config.load().ttsBackend == "custom" && Config.load().customProviderID == "fixture-speaker",
+              "custom provider is used only after explicit selection")
         let settingsPanel = settingsWindow!
         let minimum = windowWillResize(settingsPanel, to: NSSize(width: 20, height: 20))
         let maximum = windowWillResize(settingsPanel, to: NSSize(width: 2000, height: 2000))
         check(minimum.width >= 580 && minimum.height >= 420, "settings cannot collapse to the title bar")
-        check(maximum.width <= 680 && maximum.height < 750, "settings cannot expand to an oversized panel")
+        check(maximum.width <= 680, "settings width remains bounded")
+        if let screen = settingsPanel.screen ?? NSScreen.main {
+            check(maximum.height == screen.visibleFrame.height, "settings can use the full visible height")
+        }
         let bindingModel = SettingsPresentation()
         var changedField = ""
         var changedValue = ""
@@ -3493,6 +4081,10 @@ private struct JustAloudSettingsView: View {
             if !hasKey && config.fallbackEngine == "none" {
                 config.fallbackEngine = "macos"
             }
+        } else if id == "custom" {
+            let providers = installedProviders()
+            guard let provider = providers.first(where: { $0.id == config.customProviderID }) ?? providers.first else { return }
+            config.customProviderID = provider.id
         } else if id != "macos" {
             return
         }
@@ -3523,8 +4115,36 @@ private struct JustAloudSettingsView: View {
         guard !id.isEmpty, id != config.voiceId else { return }
         config.voiceId = id
         config.save()
+        updateCloudVoiceSelectionIndicators()
         refreshSettingsPresentation()
         scheduleRespeak()
+    }
+
+    @objc private func pickCloudVoice(_ sender: VoiceActionButton) {
+        selectCloudVoice(sender.voiceId)
+    }
+
+    @objc private func copyVoiceFromMenu(_ sender: VoiceActionButton) {
+        copyCustomVoiceID(sender.voiceId)
+        sender.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
+    }
+
+    @objc private func removeVoiceFromMenu(_ sender: VoiceActionButton) {
+        statusItem?.menu?.cancelTracking()
+        removeCustomVoice(sender.voiceId)
+    }
+
+    private func updateCloudVoiceSelectionIndicators() {
+        for (id, indicator) in cloudVoiceIndicators {
+            let active = id == config.voiceId
+            indicator.image = voiceRadioImage(active: active)
+            indicator.contentTintColor = active ? .controlAccentColor : .tertiaryLabelColor
+        }
+        for button in cloudVoiceSelectionButtons {
+            let active = button.voiceId == config.voiceId
+            button.setAccessibilityLabel(
+                "\(active ? "Active" : "Inactive") voice, ID \(button.voiceId)")
+        }
     }
 
     private func copyCustomVoiceID(_ id: String) {
@@ -3773,6 +4393,7 @@ private struct JustAloudSettingsView: View {
         creditsRefreshPending = false
         creditsKeyInUse = nil
         cachedCredits = nil
+        cachedCreditReset = nil
         creditsRefreshFailed = false
         creditsFailureLabel = nil
         renderCreditsStatus()
@@ -3828,6 +4449,7 @@ private struct JustAloudSettingsView: View {
                 self.creditsTask = nil
                 if let usage {
                     self.cachedCredits = (used: usage.used, limit: usage.limit, fetchedAt: Date())
+                    self.cachedCreditReset = usage.nextReset
                     self.creditsRefreshFailed = false
                     self.creditsFailureLabel = nil
                 } else {
@@ -3868,33 +4490,48 @@ private struct JustAloudSettingsView: View {
     }
 
     private func renderCreditsStatus() {
+        let stale = cachedCredits.map { creditsRefreshFailed || Date().timeIntervalSince($0.fetchedAt) >= 60 } ?? false
+        let status = creditsTask == nil ? (creditsFailureLabel ?? "Credits unavailable") : "Checking credits…"
+        if let presentation = settingsPresentation {
+            let usage = SettingsCreditUsage(used: cachedCredits?.used, limit: cachedCredits?.limit,
+                fetchedAt: cachedCredits?.fetchedAt, nextReset: cachedCreditReset, status: status,
+                refreshing: creditsTask != nil, stale: stale)
+            if usage != presentation.creditUsage { presentation.creditUsage = usage }
+        }
         guard let label = creditsStatusLabel, let meter = creditsMeter else { return }
         let title: String
+        let detail: String
         let tooltip: String
-        var fractionLeft: Double?
+        var fractionUsed: Double?
+        var usageSummary = ""
         if let cached = cachedCredits {
-            let stale = creditsRefreshFailed || Date().timeIntervalSince(cached.fetchedAt) >= 60
             title = CreditUsageResponse.title(used: cached.used, limit: cached.limit, stale: stale)
-            fractionLeft = CreditUsageResponse.fractionLeft(used: cached.used, limit: cached.limit)
+            fractionUsed = CreditUsageResponse.fractionUsed(used: cached.used, limit: cached.limit)
+            usageSummary = CreditUsageResponse.usageSummary(used: cached.used, limit: cached.limit) ?? ""
+            let used = cached.used.formatted(CreditUsageResponse.displayNumber)
+            let limit = cached.limit?.formatted(CreditUsageResponse.displayNumber)
+            detail = limit.map { "\(used) of \($0) credits used" } ?? "\(used) credits used"
             let timestamp = cached.fetchedAt.formatted(date: .abbreviated, time: .shortened)
-            tooltip = "\(title)\n\(cached.used.formatted()) used. Updated \(timestamp)."
+            tooltip = "\(title)\n\(detail). Updated \(timestamp)."
         } else {
-            title = creditsTask == nil ? (creditsFailureLabel ?? "Credits unavailable") : "Checking credits…"
+            title = status
+            detail = ""
             tooltip = creditsFailureLabel == "Credit access denied"
                 ? "Check whether the ElevenLabs API key can read subscription usage."
                 : title
         }
-        meter.isHidden = fractionLeft == nil
-        meter.doubleValue = fractionLeft ?? 0
+        meter.isHidden = fractionUsed == nil
+        meter.doubleValue = fractionUsed ?? 0
+        creditsPercentage?.stringValue = usageSummary
         label.stringValue = title
         if (title as NSString).size(withAttributes: [.font: label.font!]).width > label.frame.width,
            let cached = cachedCredits, let limit = cached.limit {
             let compact = IntegerFormatStyle<Int>.number.notation(.compactName)
-            label.stringValue = "\(CreditUsageResponse.remaining(used: cached.used, limit: limit).formatted(compact)) / \(limit.formatted(compact)) left"
+            label.stringValue = "\(CreditUsageResponse.remaining(used: cached.used, limit: limit).formatted(compact)) credits left"
                 + (title.hasSuffix(" · Last known") ? " · Last known" : "")
         }
         label.toolTip = tooltip
-        label.setAccessibilityLabel("ElevenLabs credits, " + title)
+        label.setAccessibilityLabel(["ElevenLabs usage", title, detail].filter { !$0.isEmpty }.joined(separator: ", "))
         creditsMenuItem?.view?.toolTip = tooltip
     }
 
@@ -4130,94 +4767,9 @@ private struct JustAloudSettingsView: View {
     }
 
     @objc private func showAbout() {
-        let screen = NSScreen.screens.first {
-            NSMouseInRect(NSEvent.mouseLocation, $0.frame, false)
-        } ?? NSScreen.main
-        statusItem?.menu?.cancelTracking()
-        let window: NSWindow
-        if let existing = aboutWindow {
-            window = existing
-        } else {
-            window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 400, height: 350),
-                styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = "About Just Aloud"
-            window.isReleasedWhenClosed = false
-            window.isRestorable = false
-            window.tabbingMode = .disallowed
-            window.delegate = self
-            window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .canJoinAllApplications]
-
-            let content = NSView()
-            window.contentView = content
-            let icon = NSImageView(image: NSApp.applicationIconImage)
-            icon.translatesAutoresizingMaskIntoConstraints = false
-            icon.imageScaling = .scaleProportionallyUpOrDown
-            icon.setAccessibilityLabel("Just Aloud app icon")
-
-            let title = NSTextField(labelWithString: "Just Aloud")
-            title.font = .systemFont(ofSize: 22, weight: .semibold)
-            title.alignment = .center
-            let version = NSTextField(labelWithString: versionString)
-            version.font = .systemFont(ofSize: 12)
-            version.textColor = .secondaryLabelColor
-            version.alignment = .center
-            version.isSelectable = true
-            version.setAccessibilityLabel("App version")
-
-            let credits = NSTextField(wrappingLabelWithString:
-                "Maintained by Kian Konrad.\nBased on Speak11 by Stefano Martiniani.")
-            credits.font = .systemFont(ofSize: 12)
-            credits.alignment = .center
-            let notice = NSTextField(wrappingLabelWithString:
-                "An independent, unofficial project.\nNot affiliated with Speak11 or ElevenLabs.")
-            notice.font = .systemFont(ofSize: 11)
-            notice.textColor = .secondaryLabelColor
-            notice.alignment = .center
-
-            let information = NSStackView()
-            for (label, action) in [
-                ("Source", #selector(openSourceRepository)),
-                ("License", #selector(openSoftwareLicense)),
-                ("Attribution", #selector(openAttribution)),
-                ("Third-party licenses", #selector(openThirdPartyLicenses))
-            ] {
-                let button = NSButton(title: label, target: self, action: action)
-                button.bezelStyle = .inline
-                button.controlSize = .small
-                information.addArrangedSubview(button)
-            }
-            information.spacing = 8
-
-            let stack = NSStackView(views: [icon, title, version, credits, notice, information])
-            stack.orientation = .vertical
-            stack.alignment = .centerX
-            stack.spacing = 10
-            stack.setCustomSpacing(4, after: title)
-            stack.setCustomSpacing(16, after: version)
-            stack.setCustomSpacing(16, after: notice)
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            content.addSubview(stack)
-            NSLayoutConstraint.activate([
-                icon.widthAnchor.constraint(equalToConstant: 80),
-                icon.heightAnchor.constraint(equalToConstant: 80),
-                credits.widthAnchor.constraint(equalToConstant: 352),
-                notice.widthAnchor.constraint(equalToConstant: 352),
-                stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-                stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-                stack.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: 24),
-                stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -24)
-            ])
-            aboutWindow = window
-        }
-        if let visible = screen?.visibleFrame {
-            var frame = window.frame
-            frame.origin = NSPoint(x: visible.midX - frame.width / 2,
-                                   y: visible.midY - frame.height / 2)
-            window.setFrame(frame, display: false)
-        }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        showSettings()
+        settingsPresentation?.pane = .general
+        settingsPresentation?.aboutRequest += 1
     }
 
     @objc private func openSourceRepository() {
@@ -4226,9 +4778,9 @@ private struct JustAloudSettingsView: View {
 
     private func settingsSizeLimits(for window: NSWindow, on screen: NSScreen?) -> (minimum: NSSize, maximum: NSSize) {
         let minFrame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 580, height: 420)).size
-        let maxFrame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 680, height: 680)).size
-        let available = screen?.visibleFrame.size ?? maxFrame
-        let maximum = NSSize(width: min(maxFrame.width, available.width), height: min(maxFrame.height, available.height))
+        let defaultMaximum = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 680, height: 680)).size
+        let available = (screen ?? NSScreen.main)?.visibleFrame.size ?? defaultMaximum
+        let maximum = NSSize(width: min(defaultMaximum.width, available.width), height: available.height)
         return (NSSize(width: min(minFrame.width, maximum.width), height: min(minFrame.height, maximum.height)), maximum)
     }
 
@@ -4254,11 +4806,7 @@ private struct JustAloudSettingsView: View {
 
     func windowWillClose(_ notification: Notification) {
         guard let closingWindow = notification.object as? NSWindow else { return }
-        if closingWindow === aboutWindow, welcomeWindow?.isVisible != true {
-            NSApp.setActivationPolicy(.accessory)
-        } else if closingWindow === welcomeWindow, aboutWindow?.isVisible != true {
-            NSApp.setActivationPolicy(.accessory)
-        }
+        if closingWindow === welcomeWindow { NSApp.setActivationPolicy(.accessory) }
     }
 
     private func openBundledDocument(_ name: String, extension ext: String? = "md", fallbackURL: String) {

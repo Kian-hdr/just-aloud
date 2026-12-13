@@ -73,8 +73,10 @@ recording. The most recent completed recording is available for one hour after p
 ### Menu layout
 
 Playback controls stay at the top, followed by Voice, Speed, and Sentence Pause.
-A meter above **Settings** shows the share of your ElevenLabs allowance left,
-along with the remaining and total credits. Hover for the exact balance and
+A meter above **Settings** fills as ElevenLabs credits are used.
+The exact number of credits left appears directly below it. General Settings
+shows credits used, credits remaining, the plan allowance, and the reset date
+when ElevenLabs provides it. Hover for the exact balance and
 refresh time. If a refresh fails, the last verified balance is marked **Last
 known**. With no verified balance, the row shows the current status.
 
@@ -85,7 +87,7 @@ balance remains accessible even when the local speech engine is selected.
 
 **Settings** groups engine, language, playback, models, and offline fallback
 under **Speech**, voice choices under **Voices**, shortcuts under **Keyboard**, and
-account and startup controls under **General**. Automatic speech uses the selected offline engine when ElevenLabs
+account, startup controls, and About under **General**. Automatic speech uses the selected offline engine when ElevenLabs
 is unavailable before playback starts. Built-in macOS voices need no separate
 model installation. Select Kokoro if it is installed, or choose None to
 disable automatic fallback. Choose
@@ -222,6 +224,13 @@ your settings and Keychain credential. Do not use `--zap` if you want to keep da
 For a source installation, `uninstall.command` performs a full cleanup. It removes only Just Aloud's app, scripts,
 Quick Action, config, runtime data, Keychain item, login item, and Accessibility
 entry. Speak11 installations and data are not targeted.
+
+## Add a speech provider
+
+[Provider Kit](Provider_Kit/README.md) defines the local adapter interface and
+includes a working sample. In **Settings → Speech**, choose **Add Another
+Speech Engine…** for the guide, a copyable setup prompt, and the provider
+folder. An installed adapter appears as a Custom engine option.
 
 ## Development
 

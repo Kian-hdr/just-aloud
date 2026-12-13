@@ -1,0 +1,9 @@
+Help me add a speech engine to Just Aloud on this Mac.
+
+Use the provider I name. If I have not named one, ask which provider and voice I want. Read the complete Provider Kit at @PROVIDER_KIT_PATH@/README.md, including the adapter contract and test instructions. If that path is unavailable, look for Provider_Kit/README.md in the Just Aloud source checkout.
+
+Use the provider's official API documentation. Build a small executable adapter and install it in my Just Aloud providers folder. Follow the kit's input, output, language, and credential rules. Keep provider credentials in the provider's supported private credential store. Keep keys and selected text out of logs, arguments, and source control.
+
+Test the adapter with a short synthetic sentence. Verify that it writes a complete WAV and exits with a useful failure status on error. Use a local or mocked test first. Ask before spending money or sending any of my existing text to a new provider.
+
+When it passes, tell me the provider's display name and how to select it under Just Aloud Settings → Speech → Custom. Keep the existing app bundle and other engines intact.

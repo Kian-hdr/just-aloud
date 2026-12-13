@@ -1,4 +1,8 @@
-# Licensing
+# Just Aloud Sources and Licenses
+
+Just Aloud is maintained by Kian Konrad and is based on Speak11 by Stefano
+Martiani. See the [source repository](https://github.com/Kian-hdr/just-aloud)
+and [attribution](ATTRIBUTION.md).
 
 ## Source code
 
@@ -14,7 +18,7 @@ artwork described below.
 ## Brand assets
 
 The Just Aloud name, application icon, menu-bar artwork, and original brand
-artwork are © 2026 Kian Konrad Tajbakhsh. All rights reserved. The Unlicense
+artwork are © 2026 Kian Konrad. All rights reserved. The Unlicense
 grant for source code does not grant permission to use those brand assets to
 represent another product or imply endorsement.
 

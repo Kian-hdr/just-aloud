@@ -19,7 +19,7 @@ if [ -d "$APP" ]; then
 fi
 mkdir -p "$MACOS" "$RESOURCES" "$SWIFT_CACHE"
 for arch in arm64 x86_64; do
-    xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" "${SWIFT_OPTIMIZATION:--O}" \
+    xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" "${SWIFT_OPTIMIZATION:--Osize}" \
         "$ROOT/JustAloud.swift" -o "$BUILD_DIR/JustAloud-$arch"
     xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" "${SWIFT_OPTIMIZATION:--O}" \
         "$ROOT/just-aloud-audio.swift" -o "$BUILD_DIR/just-aloud-audio-$arch"
@@ -33,6 +33,9 @@ cp "$ROOT/normalize.py" "$RESOURCES/just-aloud-normalize.py"
 cp "$ROOT/tts_server.py" "$RESOURCES/just-aloud-tts-server.py"
 cp "$ROOT/install-local.sh" "$RESOURCES/just-aloud-install-local"
 cp "$ROOT/uninstall.command" "$RESOURCES/uninstall.command"
+mkdir -p "$RESOURCES/Provider_Kit/example"
+cp "$ROOT/Provider_Kit/README.md" "$ROOT/Provider_Kit/AGENT_PROMPT.txt" "$RESOURCES/Provider_Kit/"
+cp "$ROOT/Provider_Kit/example/name.txt" "$ROOT/Provider_Kit/example/synthesize" "$RESOURCES/Provider_Kit/example/"
 cp "$ROOT/Assets.xcassets/MenuBarIcon.imageset/menu-bar-template.svg" "$RESOURCES/menu-bar-template.svg"
 for file in LICENSE ATTRIBUTION.md LICENSING.md BRAND.md THIRD_PARTY_NOTICES.md CHANGES.md; do
     cp "$ROOT/$file" "$RESOURCES/$file"

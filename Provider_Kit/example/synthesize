@@ -1,0 +1,61 @@
+#!/bin/bash
+set -eu
+umask 077
+
+fail() {
+    printf 'System Voice adapter: %s\n' "$1" >&2
+    exit 1
+}
+
+output=
+language=
+while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || fail 'Missing option value.'
+    case "$1" in
+        --output) [ -z "$output" ] || fail 'Duplicate output option.'; output=$2 ;;
+        --language) [ -z "$language" ] || fail 'Duplicate language option.'; language=$2 ;;
+        *) fail 'Unknown option.' ;;
+    esac
+    shift 2
+done
+case "$output" in
+    /*.wav) ;;
+    *) fail 'Expected an absolute WAV output path.' ;;
+esac
+[ ! -e "$output" ] && [ ! -L "$output" ] || fail 'The output path must be unused.'
+
+set --
+case "$language" in
+    auto) ;;
+    en) set -- -v Samantha ;;
+    de) set -- -v Anna ;;
+    *) fail 'Expected auto, en, or de.' ;;
+esac
+
+# Keep the sentence out of arguments and process logs.
+text=$(/bin/cat) || fail 'Could not read the sentence.'
+case "$text" in
+    *[![:space:]]*) ;;
+    *) fail 'Expected a nonempty sentence.' ;;
+esac
+printf '%s' "$text" | /usr/bin/iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 ||
+    fail 'The sentence is not valid UTF-8.'
+
+scratch=$(/usr/bin/mktemp -d "${output%/*}/.system-voice.XXXXXX" 2>/dev/null) ||
+    fail 'Could not create a temporary directory.'
+cleanup() {
+    if [ -f "$scratch/speech.wav" ]; then
+        /bin/unlink "$scratch/speech.wav"
+    fi
+    /bin/rmdir "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+if ! printf '%s' "$text" | /usr/bin/say "$@" -f - -o "$scratch/speech.wav" \
+    --file-format=WAVE --data-format=LEI16@24000 >/dev/null 2>&1; then
+    fail 'Speech generation failed. Check that the selected macOS voice is installed.'
+fi
+[ -s "$scratch/speech.wav" ] || fail 'No audio was generated.'
+/bin/mv -n "$scratch/speech.wav" "$output" 2>/dev/null &&
+    [ ! -e "$scratch/speech.wav" ] || fail 'Could not publish the WAV.'

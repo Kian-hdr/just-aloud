@@ -204,6 +204,47 @@ run_macos_tts() {
     [ "$say_exit" -eq 0 ] && [ -s "$TMP_FILE" ]
 }
 
+resolve_custom_provider() {
+    local base="${_CONFIG_DIR%/}"
+    [[ "$base" = /* && "$CUSTOM_PROVIDER_ID" =~ ^[a-z0-9][a-z0-9-]{0,47}$ ]] || return 1
+    [ -d "$base" ] && [ -O "$base" ] && [ ! -L "$base" ] || return 1
+    base=$(cd -P -- "$base" && /bin/pwd -P) || return 1
+    local registry="$base/providers"
+    local directory="$registry/$CUSTOM_PROVIDER_ID"
+    local entry="$directory/synthesize"
+    local path
+    for path in "$registry" "$directory"; do
+        [ -d "$path" ] && [ -O "$path" ] && [ ! -L "$path" ] || return 1
+    done
+    [ -f "$entry" ] && [ -x "$entry" ] && [ -O "$entry" ] && [ ! -L "$entry" ] || return 1
+    _CUSTOM_PROVIDER_EXEC="$entry"
+}
+
+run_custom_tts() {
+    local temp_root="${TMPDIR:-/tmp}" created
+    created=$(/usr/bin/mktemp -d "${temp_root%/}/just_aloud_custom_XXXXXXXXXX") || return 1
+    TMP_DIR="$created"
+    TMP_DIR=$(cd -P -- "$created" && /bin/pwd -P) || { TMP_DIR="$created"; return 1; }
+    TMP_FILE="$TMP_DIR/speech.wav"
+    local input="$TMP_DIR/sentence"
+    (umask 077; printf '%s' "$TEXT" > "$input") || return 1
+    (
+        cd -- "${_CUSTOM_PROVIDER_EXEC%/*}" || exit 1
+        exec /usr/bin/env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$TMP_DIR" LANG=en_US.UTF-8 \
+            "$_CUSTOM_PROVIDER_EXEC" --output "$TMP_FILE" --language "$SPEECH_LANGUAGE"
+    ) < "$input" > /dev/null 2>&1 &
+    _DAEMON_PID=$!
+    local provider_exit
+    wait "$_DAEMON_PID"
+    provider_exit=$?
+    _DAEMON_PID=""
+    /bin/rm -f -- "$input"
+    [ "$provider_exit" -eq 0 ] && [ -f "$TMP_FILE" ] && [ -O "$TMP_FILE" ] &&
+        [ ! -L "$TMP_FILE" ] && [ -s "$TMP_FILE" ] || return 1
+    LC_ALL=C /usr/bin/afinfo "$TMP_FILE" 2>/dev/null |
+        /usr/bin/grep -q '^File type ID:[[:space:]]*WAVE[[:space:]]*$'
+}
+
 json_encode() {
     local s="$1"
     s="${s//\\/\\\\}"

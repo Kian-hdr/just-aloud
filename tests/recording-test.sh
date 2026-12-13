@@ -11,3 +11,6 @@ xcrun swiftc -DTESTING -module-cache-path "$TEST_ROOT/modules" \
 python3 "$ROOT/tests/recording-export-test.py" "$TEST_ROOT/just-aloud-audio" "$TEST_ROOT/JustAloud"
 python3 "$ROOT/tests/recording-shell-test.py" "$TEST_ROOT/just-aloud-audio"
 python3 "$ROOT/tests/sentence-records-test.py" "$TEST_ROOT/just-aloud-audio"
+python3 "$ROOT/tests/stream-player-test.py" "$TEST_ROOT/just-aloud-audio"
+python3 "$ROOT/tests/stream-backend-test.py" "$TEST_ROOT/just-aloud-audio"
+python3 "$ROOT/tests/custom-provider-test.py" "$TEST_ROOT/just-aloud-audio"
