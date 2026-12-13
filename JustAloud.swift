@@ -692,6 +692,7 @@ private final class SettingsPresentation: ObservableObject {
     @Published var values = SettingsSnapshot()
     @Published var pane = SettingsPane.speech
     @Published var aboutRequest = 0
+    @Published var providerRequest = 0
     @Published var creditUsage = SettingsCreditUsage()
     @Published var shortcutPressCount: ShortcutPressCount = .double
     var setShortcutPressCount: (ShortcutPressCount) -> Void = { _ in }
@@ -707,6 +708,8 @@ private final class SettingsPresentation: ObservableObject {
     var testFallback: () -> Void = {}
     var openKeyboardAccess: () -> Void = {}
     var restartApp: () -> Void = {}
+    var openWelcome: () -> Void = {}
+    var importSpeak11: () -> Void = {}
     var openProviderFolder: () -> Void = {}
     var openProviderKit: () -> Void = {}
     var writeProviderPrompt: () -> Bool = { false }
@@ -800,6 +803,20 @@ private struct JustAloudSettingsView: View {
     }
 
     private var speechSettings: some View {
+        ScrollViewReader { proxy in
+            speechForm
+                .onAppear {
+                    if presentation.providerRequest > 0 {
+                        DispatchQueue.main.async { proxy.scrollTo("provider-guide", anchor: .top) }
+                    }
+                }
+                .onChange(of: presentation.providerRequest) { _ in
+                    proxy.scrollTo("provider-guide", anchor: .top)
+                }
+        }
+    }
+
+    private var speechForm: some View {
         Form {
             Section("Speech") {
                 Picker("Engine", selection: presentation.binding(\.engine, action: "engine")) {
@@ -835,7 +852,7 @@ private struct JustAloudSettingsView: View {
                     }
                 }
             }
-            providerGuide
+            providerGuide.id("provider-guide")
             Section("Playback") {
                 SettingsValueSlider(title: "Speed", detail: "Adjust playback speed without changing pitch.",
                     value: presentation.binding(\.speed, action: "speed"),
@@ -1125,6 +1142,8 @@ private struct JustAloudSettingsView: View {
     private var generalForm: some View {
         Form {
             Section("Startup") {
+                Button("Welcome & Setup…", action: presentation.openWelcome)
+                Button("Import Speak11 Settings…", action: presentation.importSpeak11)
                 Toggle("Open at Login", isOn: Binding(
                     get: { presentation.values.loginEnabled },
                     set: { _ in presentation.toggleLogin() }))
@@ -1245,6 +1264,183 @@ private struct JustAloudSettingsView: View {
     }
 
 
+}
+
+private enum WelcomeEngine: String, CaseIterable, Identifiable {
+    case elevenLabs, macOS, custom
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .elevenLabs: "ElevenLabs"
+        case .macOS: "macOS"
+        case .custom: "Custom"
+        }
+    }
+}
+
+private struct JustAloudWelcomeView: View {
+    private enum Step: Int, CaseIterable {
+        case engine, accessibility, ready
+
+        var title: String {
+            switch self {
+            case .engine: "Choose a speech engine"
+            case .accessibility: "Allow Accessibility"
+            case .ready: "Ready to listen"
+            }
+        }
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var step = Step.engine
+    @State private var engine: WelcomeEngine = .elevenLabs
+    @State private var engineIsReady = false
+    @State private var accessibilityGranted = false
+
+    let icon: NSImage
+    let engineReady: (WelcomeEngine) -> Bool
+    let useEngine: (WelcomeEngine) -> Void
+    let hasAccessibility: () -> Bool
+    let openAccessibility: () -> Void
+    let configureElevenLabs: () -> Void
+    let addSpeechEngine: () -> Void
+    let finish: () -> Void
+
+    private var welcomeIcon: NSImage {
+        let name = colorScheme == .dark ? "WelcomeIconDark" : "WelcomeIconLight"
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+              let image = NSImage(contentsOf: url) else { return icon }
+        return image
+    }
+
+    var body: some View {
+        if #available(macOS 14.0, *) {
+            tutorial.buttonBorderShape(.capsule)
+        } else {
+            tutorial
+        }
+    }
+
+    private var tutorial: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 14) {
+                    Image(nsImage: welcomeIcon)
+                        .resizable()
+                        .frame(width: 76, height: 76)
+                        .accessibilityHidden(true)
+                    Text("Step \(step.rawValue + 1) of \(Step.allCases.count)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Text(step.title)
+                        .font(.largeTitle.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    instructions
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 384)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 26)
+                .padding(.vertical, 24)
+            }
+
+            Divider()
+            HStack {
+                if let previous = Step(rawValue: step.rawValue - 1) {
+                    Button("Back") { step = previous }
+                }
+                Spacer()
+                if let next = Step(rawValue: step.rawValue + 1) {
+                    Button {
+                        if step == .engine { useEngine(engine) }
+                        step = next
+                        refreshRequirements()
+                    } label: {
+                        Text("Next").frame(minWidth: 132)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(step == .engine ? !engineIsReady : !accessibilityGranted)
+                } else {
+                    Button(action: finish) {
+                        Text("Start Using Just Aloud").frame(minWidth: 208)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!accessibilityGranted)
+                }
+            }
+            .padding(.horizontal, 26)
+            .padding(.vertical, 14)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .onAppear(perform: refreshRequirements)
+        .onChange(of: engine) { _ in refreshRequirements() }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            refreshRequirements()
+        }
+    }
+
+    @ViewBuilder private var instructions: some View {
+        switch step {
+        case .engine:
+            Picker("Speech engine", selection: $engine) {
+                ForEach(WelcomeEngine.allCases) { choice in Text(choice.title).tag(choice) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            switch engine {
+            case .elevenLabs:
+                Text("Enter your API key to use the default cloud voices.")
+                if !engineIsReady {
+                    setupButton("Set Up API Key…", action: configureElevenLabs)
+                }
+                Text(engineIsReady ? "API key connected." : "An API key is required for ElevenLabs.")
+                    .foregroundStyle(.secondary)
+            case .macOS:
+                Text("Use voices already on your Mac. An API key is optional for on-device speech.")
+                    .foregroundStyle(.secondary)
+            case .custom:
+                Text("Add your provider with the Provider Kit, then select it in Speech settings.")
+                setupButton("Add an Engine…", action: addSpeechEngine)
+                Text(engineIsReady ? "Custom engine selected." : "Choose an installed adapter to continue.")
+                    .foregroundStyle(.secondary)
+            }
+        case .accessibility:
+            Text("Accessibility is required to read text selected in other apps.")
+            if !accessibilityGranted {
+                setupButton("Open Accessibility Settings…", action: openAccessibility)
+                Text("Turn on Just Aloud. If it’s missing, click + and add it from Applications.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Label("Accessibility allowed", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+        case .ready:
+            Text("Select some text, then double-tap Right Shift to hear it.")
+            Text("Find speed, voices, and playback controls in the menu bar.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func setupButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            refreshRequirements()
+        } label: {
+            Text(title).frame(minWidth: 208)
+        }
+    }
+
+    private func refreshRequirements() {
+        if step == .engine { engineIsReady = engineReady(engine) }
+        accessibilityGranted = hasAccessibility()
+    }
 }
 
 @objc final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
@@ -3226,6 +3422,8 @@ private struct JustAloudSettingsView: View {
             presentation.testFallback = { [weak self] in self?.testOfflineVoice() }
             presentation.openKeyboardAccess = { [weak self] in self?.requestAccessibility() }
             presentation.restartApp = { [weak self] in self?.restartApplication() }
+            presentation.openWelcome = { [weak self] in self?.showWelcome() }
+            presentation.importSpeak11 = { [weak self] in self?.migrateFromSpeak11() }
             presentation.openProviderFolder = { [weak self] in self?.openProviderFolder() }
             presentation.openProviderKit = { [weak self] in self?.openProviderKit() }
             presentation.writeProviderPrompt = { [weak self] in self?.copyProviderPrompt() ?? false }
@@ -4604,60 +4802,9 @@ private struct JustAloudSettingsView: View {
         return "Version \(version)"
     }
 
-    private func welcomeSetupRow(
-        symbol: String,
-        title: String,
-        detail: String,
-        buttonTitle: String,
-        action: Selector
-    ) -> NSView {
-        let icon = NSImageView()
-        icon.image = NSImage(
-            systemSymbolName: symbol,
-            accessibilityDescription: title
-        )?.withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: 20, weight: .medium)
-        )
-        icon.contentTintColor = .controlAccentColor
-        icon.imageScaling = .scaleProportionallyDown
-        icon.translatesAutoresizingMaskIntoConstraints = false
-
-        let heading = NSTextField(labelWithString: title)
-        heading.font = .systemFont(ofSize: 13, weight: .semibold)
-
-        let explanation = NSTextField(wrappingLabelWithString: detail)
-        explanation.font = .systemFont(ofSize: 12)
-        explanation.textColor = .secondaryLabelColor
-        explanation.maximumNumberOfLines = 2
-
-        let labels = NSStackView(views: [heading, explanation])
-        labels.orientation = .vertical
-        labels.alignment = .leading
-        labels.spacing = 3
-        labels.translatesAutoresizingMaskIntoConstraints = false
-
-        let button = NSButton(title: buttonTitle, target: self, action: action)
-        button.bezelStyle = .rounded
-        button.controlSize = .regular
-        button.translatesAutoresizingMaskIntoConstraints = false
-
-        let row = NSStackView(views: [icon, labels, button])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 14
-        row.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 28),
-            icon.heightAnchor.constraint(equalToConstant: 28),
-            labels.widthAnchor.constraint(equalToConstant: 336),
-            button.widthAnchor.constraint(equalToConstant: 138),
-            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 58),
-        ])
-        return row
-    }
-
     @objc private func showWelcome() {
         if let welcomeWindow {
+            if !welcomeWindow.isVisible { welcomeWindow.contentView = makeWelcomeContent() }
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
             welcomeWindow.makeKeyAndOrderFront(nil)
@@ -4665,8 +4812,10 @@ private struct JustAloudSettingsView: View {
         }
 
         NSApp.setActivationPolicy(.regular)
+        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        let available = screen?.visibleFrame.size ?? NSSize(width: 520, height: 520)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 704),
+            contentRect: NSRect(x: 0, y: 0, width: min(520, available.width), height: min(480, available.height - 32)),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false)
@@ -4679,134 +4828,50 @@ private struct JustAloudSettingsView: View {
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.tabbingMode = .disallowed
+        window.contentView = makeWelcomeContent()
         window.center()
-
-        let content = NSView()
-        content.translatesAutoresizingMaskIntoConstraints = false
-        window.contentView = content
-
-        let icon = NSImageView(image: NSApp.applicationIconImage)
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.translatesAutoresizingMaskIntoConstraints = false
-
-        let title = NSTextField(labelWithString: "Welcome to Just Aloud")
-        title.font = .systemFont(ofSize: 28, weight: .bold)
-        title.alignment = .center
-
-        let creator = NSTextField(labelWithString: "Created and maintained by Kian Konrad")
-        creator.font = .systemFont(ofSize: 13, weight: .medium)
-        creator.textColor = .secondaryLabelColor
-        creator.alignment = .center
-
-        let summary = NSTextField(wrappingLabelWithString:
-            "Just Aloud reads selected text from any Mac app and gives you native pause, resume, seek, speed, and voice controls from the menu bar.")
-        summary.font = .systemFont(ofSize: 13)
-        summary.alignment = .center
-        summary.maximumNumberOfLines = 2
-        summary.translatesAutoresizingMaskIntoConstraints = false
-
-        let attribution = NSTextField(wrappingLabelWithString:
-            "Based on Speak11, originally created by Stefano Martiniani. Just Aloud is an independent, unofficial derivative and is not affiliated with or endorsed by Speak11 or ElevenLabs.")
-        attribution.font = .systemFont(ofSize: 11)
-        attribution.textColor = .secondaryLabelColor
-        attribution.alignment = .center
-        attribution.maximumNumberOfLines = 3
-        attribution.translatesAutoresizingMaskIntoConstraints = false
-
-        let setupHeading = NSTextField(labelWithString: "Finish setup")
-        setupHeading.font = .systemFont(ofSize: 15, weight: .semibold)
-
-        let apiRow = welcomeSetupRow(
-            symbol: "key.fill",
-            title: "ElevenLabs API key",
-            detail: "Optional for cloud voices. Your key is stored securely in macOS Keychain.",
-            buttonTitle: "Set Up API Key…",
-            action: #selector(welcomeConfigureAPIKey))
-        let accessibilityRow = welcomeSetupRow(
-            symbol: "accessibility",
-            title: "Accessibility permission",
-            detail: "Required for keyboard shortcuts that read selected text.",
-            buttonTitle: "Enable…",
-            action: #selector(welcomeRequestAccessibility))
-        let migrationRow = welcomeSetupRow(
-            symbol: "arrow.triangle.2.circlepath",
-            title: "Speak11 settings",
-            detail: "Optionally copy compatible settings and your Keychain credential. Speak11 stays unchanged.",
-            buttonTitle: "Migrate…",
-            action: #selector(migrateFromSpeak11))
-
-        let setupStack = NSStackView(views: [setupHeading, apiRow, accessibilityRow, migrationRow])
-        setupStack.orientation = .vertical
-        setupStack.alignment = .leading
-        setupStack.spacing = 9
-        setupStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let privacyHeading = NSTextField(labelWithString: "Privacy")
-        privacyHeading.font = .systemFont(ofSize: 13, weight: .semibold)
-        let privacyText = NSTextField(wrappingLabelWithString:
-            "Selected text is sent to ElevenLabs only when cloud synthesis is used. Local TTS stays on this Mac. Just Aloud includes no analytics or telemetry.")
-        privacyText.font = .systemFont(ofSize: 12)
-        privacyText.textColor = .secondaryLabelColor
-        privacyText.maximumNumberOfLines = 2
-        privacyText.translatesAutoresizingMaskIntoConstraints = false
-        let privacyStack = NSStackView(views: [privacyHeading, privacyText])
-        privacyStack.orientation = .vertical
-        privacyStack.alignment = .leading
-        privacyStack.spacing = 3
-
-        let source = NSButton(title: "Source Repository", target: self, action: #selector(openSourceRepository))
-        let license = NSButton(title: "View License", target: self, action: #selector(openSoftwareLicense))
-        let attributionButton = NSButton(title: "View Attribution", target: self, action: #selector(openAttribution))
-        let thirdParty = NSButton(title: "Third-Party Licenses", target: self, action: #selector(openThirdPartyLicenses))
-        for button in [source, license, attributionButton, thirdParty] {
-            button.bezelStyle = .inline
-            button.controlSize = .small
-        }
-        let links = NSStackView(views: [source, license, attributionButton, thirdParty])
-        links.orientation = .horizontal
-        links.alignment = .centerY
-        links.spacing = 8
-        links.distribution = .fillEqually
-
-        let finish = NSButton(title: "Start Using Just Aloud", target: self, action: #selector(finishWelcome))
-        finish.bezelStyle = .rounded
-        finish.controlSize = .large
-        finish.keyEquivalent = "\r"
-        finish.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView(views: [icon, title, creator, summary, attribution, setupStack, privacyStack, links, finish])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.setCustomSpacing(4, after: title)
-        stack.setCustomSpacing(16, after: attribution)
-        stack.setCustomSpacing(15, after: setupStack)
-        stack.setCustomSpacing(16, after: links)
-        content.addSubview(stack)
-
-        NSLayoutConstraint.activate([
-            content.widthAnchor.constraint(equalToConstant: 640),
-            content.heightAnchor.constraint(equalToConstant: 704),
-            icon.widthAnchor.constraint(equalToConstant: 96),
-            icon.heightAnchor.constraint(equalToConstant: 96),
-            summary.widthAnchor.constraint(equalToConstant: 540),
-            attribution.widthAnchor.constraint(equalToConstant: 540),
-            setupStack.widthAnchor.constraint(equalToConstant: 540),
-            privacyStack.widthAnchor.constraint(equalToConstant: 540),
-            privacyText.widthAnchor.constraint(equalToConstant: 540),
-            links.widthAnchor.constraint(equalToConstant: 540),
-            finish.widthAnchor.constraint(greaterThanOrEqualToConstant: 210),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor, constant: 40),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -40),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -24),
-            stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-        ])
-
         welcomeWindow = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeWelcomeContent() -> NSView {
+        let hosting = NSHostingView(rootView: JustAloudWelcomeView(
+            icon: NSApp.applicationIconImage,
+            engineReady: { [weak self] engine in self?.welcomeEngineReady(engine) ?? false },
+            useEngine: { [weak self] engine in self?.useWelcomeEngine(engine) },
+            hasAccessibility: { AXIsProcessTrusted() },
+            openAccessibility: { [weak self] in self?.welcomeRequestAccessibility() },
+            configureElevenLabs: { [weak self] in self?.welcomeConfigureAPIKey() },
+            addSpeechEngine: { [weak self] in self?.welcomeAddSpeechEngine() },
+            finish: { [weak self] in self?.finishWelcome() }
+        ))
+        hosting.sizingOptions = []
+        hosting.autoresizingMask = [.width, .height]
+        return hosting
+    }
+
+    private func welcomeEngineReady(_ engine: WelcomeEngine) -> Bool {
+        switch engine {
+        case .elevenLabs: readAPIKey() != nil
+        case .macOS: true
+        case .custom:
+            config.ttsBackend == "custom" && installedProviders().contains { $0.id == config.customProviderID }
+        }
+    }
+
+    private func useWelcomeEngine(_ engine: WelcomeEngine) {
+        guard welcomeEngineReady(engine), engine != .custom else { return }
+        config.ttsBackend = engine == .elevenLabs ? "auto" : "macos"
+        config.save()
+        updateTTSDaemon()
+        rebuildMenu()
+    }
+
+    private func welcomeAddSpeechEngine() {
+        showSettings()
+        settingsPresentation?.pane = .speech
+        settingsPresentation?.providerRequest += 1
     }
 
     @objc private func welcomeConfigureAPIKey() {

@@ -31,6 +31,17 @@ macOS speech, optional Kokoro, or an adapter for a speech provider you choose.
 > Martiniani. It is maintained by Kian Konrad and is not affiliated
 > with or endorsed by Speak11 or ElevenLabs.
 
+## Welcome and setup
+
+| Dark appearance | Light appearance |
+|---|---|
+| ![Choose a speech engine in dark appearance](Documentation/Screenshots/welcome-dark.png) | ![Choose a speech engine in light appearance](Documentation/Screenshots/welcome-light.png) |
+
+Welcome starts with ElevenLabs. Connect your API key, or select **macOS** for
+offline voices or **Custom** for an installed adapter. Then allow Accessibility
+in [the second step](Documentation/Screenshots/welcome-accessibility.png) to
+enable reading selected text.
+
 ## Settings
 
 | Speech and provider setup | Voices |
@@ -170,10 +181,10 @@ GitHub release.
 
 ## Accessibility setup
 
-On first launch, choose **Enable…** in Welcome & Setup and allow Just Aloud in
-**System Settings → Privacy & Security → Accessibility**. This permission is
+On first launch, choose **Open Accessibility Settings…** in Welcome & Setup and allow Just Aloud in
+**System Settings → Privacy & Security → Accessibility**. If Just Aloud is missing, use **+** to add it from Applications. This permission is
 used for Right Shift playback taps and reading selected text with `⌥⇧/`. You
-can reopen the guidance from **Just Aloud → Welcome & Setup…**.
+can reopen the guidance from **Settings → General → Welcome & Setup…**.
 
 The upstream preset voice IDs are part of Speak11's public stable source. Custom
 voice IDs are personal data and are never included in this repository.
@@ -230,7 +241,7 @@ service with sensitive text.
 | Keychain service | `just-aloud-api-key` |
 
 Just Aloud never silently uninstalls or overwrites Speak11. Choose
-**Just Aloud → Welcome & Setup… → Migrate…** to copy compatible settings and a
+**Settings → General → Import Speak11 Settings…** to copy compatible settings and a
 Keychain credential. The original config, app, and Keychain item remain
 unchanged, and the API key is copied through the Security framework without
 being displayed.
@@ -247,7 +258,7 @@ entry. Speak11 installations and data are not targeted.
 
 ## Add a speech provider with a coding agent
 
-1. Open **Settings → Speech → Add a Speech Engine** and select **Copy Setup Prompt**.
+1. Choose **Custom → Add an Engine…** on the first Welcome page, or open **Settings → Speech**. In **Add a Speech Engine**, select **Copy Setup Prompt**.
 2. Paste the prompt into a coding agent that can use files and run commands on your Mac.
    Tell it which speech provider and voice you want.
 3. Let the agent build and test an adapter with the [Provider Kit](Provider_Kit/README.md).

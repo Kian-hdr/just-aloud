@@ -37,6 +37,9 @@ mkdir -p "$RESOURCES/Provider_Kit/example"
 cp "$ROOT/Provider_Kit/README.md" "$ROOT/Provider_Kit/AGENT_PROMPT.txt" "$RESOURCES/Provider_Kit/"
 cp "$ROOT/Provider_Kit/example/name.txt" "$ROOT/Provider_Kit/example/synthesize" "$RESOURCES/Provider_Kit/example/"
 cp "$ROOT/Assets.xcassets/MenuBarIcon.imageset/menu-bar-template.svg" "$RESOURCES/menu-bar-template.svg"
+# Reuse the shipped icon artwork for the welcome window’s own color scheme.
+sips -Z 192 "$ROOT/Design/Icon/Previews/icon-composer-Default.png" --out "$RESOURCES/WelcomeIconLight.png" >/dev/null
+sips -Z 192 "$ROOT/Design/Icon/Previews/icon-composer-Dark.png" --out "$RESOURCES/WelcomeIconDark.png" >/dev/null
 for file in LICENSE ATTRIBUTION.md LICENSING.md BRAND.md THIRD_PARTY_NOTICES.md CHANGES.md; do
     cp "$ROOT/$file" "$RESOURCES/$file"
 done

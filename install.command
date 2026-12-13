@@ -659,6 +659,12 @@ END_PLIST
         rm -f "$_icon_partial"
         cp -f "$SCRIPT_DIR/Assets.xcassets/MenuBarIcon.imageset/menu-bar-template.svg" \
             "$APP_BUNDLE/Contents/Resources/menu-bar-template.svg"
+        sips -Z 192 "$SCRIPT_DIR/Design/Icon/Previews/icon-composer-Default.png" --out "$APP_BUNDLE/Contents/Resources/WelcomeIconLight.png" >>"$_LOG_FILE" 2>&1
+        sips -Z 192 "$SCRIPT_DIR/Design/Icon/Previews/icon-composer-Dark.png" --out "$APP_BUNDLE/Contents/Resources/WelcomeIconDark.png" >>"$_LOG_FILE" 2>&1
+        _kit="$APP_BUNDLE/Contents/Resources/Provider_Kit"
+        mkdir -p "$_kit/example"
+        cp -f "$SCRIPT_DIR/Provider_Kit/README.md" "$SCRIPT_DIR/Provider_Kit/AGENT_PROMPT.txt" "$_kit/"
+        cp -f "$SCRIPT_DIR/Provider_Kit/example/name.txt" "$SCRIPT_DIR/Provider_Kit/example/synthesize" "$_kit/example/"
         for resource in LICENSE ATTRIBUTION.md THIRD_PARTY_NOTICES.md LICENSING.md BRAND.md; do
             [ -f "$SCRIPT_DIR/$resource" ] && cp -f "$SCRIPT_DIR/$resource" "$APP_BUNDLE/Contents/Resources/"
         done
