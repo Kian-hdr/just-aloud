@@ -551,6 +551,54 @@ private let hotkeyCallback: CGEventTapCallBack = { _, type, event, _ in
 
 // ElevenLabs retains the legacy character_* field names for subscription usage.
 // This read-only response is deliberately independent of the synthesis pipeline.
+private final class MenuPlaybackSlider: NSSlider {
+    override class var cellClass: AnyClass? {
+        get { MenuPlaybackSliderCell.self }
+        set { super.cellClass = newValue }
+    }
+}
+
+private final class MenuPlaybackSliderCell: NSSliderCell {
+    override func drawBar(inside rect: NSRect, flipped: Bool) {
+        super.drawBar(inside: rect, flipped: flipped)
+        guard isEnabled, doubleValue > minValue else { return }
+
+        // AppKit can render native menu slider tint in graphite.
+        let height = min(rect.height, 6)
+        let track = NSRect(x: rect.minX, y: rect.midY - height / 2, width: rect.width, height: height)
+        let knob = knobRect(flipped: flipped)
+        let edge = min(max(knob.midX, track.minX), track.maxX)
+        let rightToLeft = controlView?.userInterfaceLayoutDirection == .rightToLeft
+        let fill = NSRect(x: rightToLeft ? edge : track.minX, y: track.minY,
+                          width: rightToLeft ? track.maxX - edge : edge - track.minX, height: height)
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: track, xRadius: height / 2, yRadius: height / 2).addClip()
+        NSColor.systemBlue.setFill()
+        fill.fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+private final class MenuUsageMeter: NSView {
+    var fractionUsed: Double = 0 {
+        didSet { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2
+        let track = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        NSColor.quaternaryLabelColor.setFill()
+        track.fill()
+
+        let width = bounds.width * fractionUsed
+        guard width > 0 else { return }
+        let fill = NSRect(x: bounds.minX, y: bounds.minY, width: width, height: bounds.height)
+        let fillRadius = min(radius, width / 2)
+        NSColor.systemBlue.setFill()
+        NSBezierPath(roundedRect: fill, xRadius: fillRadius, yRadius: radius).fill()
+    }
+}
+
 private struct CreditUsageResponse: Decodable {
     let used: Int
     let limit: Int?
@@ -1142,8 +1190,17 @@ private struct JustAloudSettingsView: View {
     private var generalForm: some View {
         Form {
             Section("Startup") {
-                Button("Welcome & Setup…", action: presentation.openWelcome)
-                Button("Import Speak11 Settings…", action: presentation.importSpeak11)
+                HStack(spacing: 12) {
+                    Button(action: presentation.openWelcome) {
+                        Text("Welcome & Setup…")
+                            .frame(maxWidth: .infinity)
+                    }
+                    Button(action: presentation.importSpeak11) {
+                        Text("Import Speak11 Settings…")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.bordered)
                 Toggle("Open at Login", isOn: Binding(
                     get: { presentation.values.loginEnabled },
                     set: { _ in presentation.toggleLogin() }))
@@ -3208,7 +3265,7 @@ private struct JustAloudWelcomeView: View {
 
     private weak var creditsMenuItem: NSMenuItem?
     private weak var creditsStatusLabel: NSTextField?
-    private weak var creditsMeter: NSProgressIndicator?
+    private weak var creditsMeter: MenuUsageMeter?
     private weak var creditsPercentage: NSTextField?
 
     private func rebuildMenu() {
@@ -3635,18 +3692,14 @@ private struct JustAloudWelcomeView: View {
         percentage.setAccessibilityElement(false)
         view.addSubview(percentage)
 
-        let meter = NSProgressIndicator(frame: NSRect(x: 18, y: 21, width: 244, height: 7))
-        meter.style = .bar
-        meter.isIndeterminate = false
-        meter.controlSize = .small
-        meter.maxValue = 1
+        let meter = MenuUsageMeter(frame: NSRect(x: 18, y: 22, width: 244, height: 6))
         meter.setAccessibilityElement(false)
         view.addSubview(meter)
 
         let label = NSTextField(labelWithString: "")
-        label.frame = NSRect(x: 18, y: 3, width: 244, height: 18)
-        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        label.textColor = .labelColor
+        label.frame = NSRect(x: 18, y: 2, width: 244, height: 14)
+        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
         label.autoresizingMask = [.width]
         view.addSubview(label)
@@ -3820,7 +3873,7 @@ private struct JustAloudWelcomeView: View {
         reset.font = NSFont.menuFont(ofSize: 11)
         view.addSubview(reset)
 
-        let slider = NSSlider(value: effectiveSpeed,
+        let slider = MenuPlaybackSlider(value: effectiveSpeed,
                               minValue: minEffectiveSpeed,
                               maxValue: maxEffectiveSpeed,
                               target: self,
@@ -3874,7 +3927,7 @@ private struct JustAloudWelcomeView: View {
         valueButton.setAccessibilityValueDescription("\(value) milliseconds")
         view.addSubview(valueButton)
 
-        let slider = NSSlider(value: Double(value), minValue: 0, maxValue: Double(sentencePauseMaximum),
+        let slider = MenuPlaybackSlider(value: Double(value), minValue: 0, maxValue: Double(sentencePauseMaximum),
                               target: self, action: #selector(sentencePauseSliderChanged(_:)))
         slider.frame = NSRect(x: 40, y: 12, width: 198, height: 22)
         slider.autoresizingMask = [.width]
@@ -3928,7 +3981,7 @@ private struct JustAloudWelcomeView: View {
         CreditUsageStubProtocol.finish(json: #"{"character_count":12450,"character_limit":30000,"next_character_count_reset_unix":1800000000}"#)
         waitFor { creditsTask == nil }
         check(creditsStatusLabel?.stringValue == "17,550 credits left", "exact remaining credits")
-        check(creditsMeter?.doubleValue == 0.415 && creditsMeter?.isHidden == false, "meter fills as credits are used")
+        check(creditsMeter?.fractionUsed == 0.415 && creditsMeter?.isHidden == false, "meter fills as credits are used")
         check(creditsPercentage?.stringValue == "42% used", "readable usage percentage")
         settingsPresentation = SettingsPresentation()
         renderCreditsStatus()
@@ -4039,7 +4092,9 @@ private struct JustAloudWelcomeView: View {
                 check(measured <= label.frame.width, "compact balance and stale state fit on one line")
                 check(creditsMenuItem?.view?.frame.width == 280, "credit status never widens the popover")
                 check(creditsMenuItem?.title == "Credits", "native menu title cannot widen the popover")
-                check(label.textColor == .labelColor, "remaining balance has primary text contrast")
+                check(label.textColor == .secondaryLabelColor && label.font?.pointSize == 11,
+                      "remaining balance uses smaller secondary text")
+                check(creditsMeter!.frame.minY - label.frame.maxY >= 6, "balance has space below the meter")
                 check(!label.isEditable && !label.isSelectable, "read-only status")
                 check(label.accessibilityLabel()?.contains("999,999,999") == true, "accessible exact balance")
                 check(label.toolTip?.contains("999,999,999") == true, "hover reveals exact balance")
@@ -4227,6 +4282,7 @@ private struct JustAloudWelcomeView: View {
                     check(item.view?.frame.size == NSSize(width: 280, height: 66), "slider dimensions preserved")
                     let slider = item.view!.subviews.compactMap { $0 as? NSSlider }.first!
                     check(slider.isEnabled && slider.isContinuous, "native slider operable")
+                    check(slider.cell is MenuPlaybackSliderCell, "menu slider draws the blue track with a native cell")
                     check(slider.accessibilityLabel()?.isEmpty == false, "slider accessibility label")
                     let action = item.view!.subviews.compactMap { $0 as? NSButton }.first!
                     check(action.isEnabled && action.contentTintColor == .labelColor, "adaptive readable action")
@@ -4840,8 +4896,8 @@ private struct JustAloudWelcomeView: View {
                 : title
         }
         meter.isHidden = fractionUsed == nil
-        meter.doubleValue = fractionUsed ?? 0
-        label.setFrameOrigin(NSPoint(x: label.frame.minX, y: fractionUsed == nil ? 12 : 3))
+        meter.fractionUsed = fractionUsed ?? 0
+        label.setFrameOrigin(NSPoint(x: label.frame.minX, y: fractionUsed == nil ? 12 : 2))
         creditsPercentage?.stringValue = usageSummary
         label.stringValue = title
         if (title as NSString).size(withAttributes: [.font: label.font!]).width > label.frame.width,
