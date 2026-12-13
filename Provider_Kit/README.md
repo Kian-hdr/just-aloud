@@ -5,9 +5,9 @@ adapter receives text for synthesis and returns a WAV file. Keep the existing
 player, keyboard shortcuts, and recording workflow while connecting your
 preferred local engine or cloud speech service.
 
-In Just Aloud, open **Settings → Speech → Add Another Speech Engine…** to
-copy the [agent setup prompt](AGENT_PROMPT.txt), open this kit, or open the
-local provider folder.
+In Just Aloud, find **Add a Speech Engine** under **Settings → Speech**.
+The setup card shows how to copy the [agent setup prompt](AGENT_PROMPT.txt),
+install an adapter, and configure its credential.
 
 ## Try the macOS example
 

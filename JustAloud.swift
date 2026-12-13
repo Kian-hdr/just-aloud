@@ -759,7 +759,6 @@ private struct JustAloudSettingsView: View {
     @ObservedObject var presentation: SettingsPresentation
     @State private var customVoiceID = ""
     @State private var customVoiceError: String?
-    @State private var showProviderGuide = false
     @State private var providerPromptCopied = false
     private var local: Bool { ["local", "macos", "custom"].contains(presentation.values.engine) }
 
@@ -795,13 +794,6 @@ private struct JustAloudSettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                Button("Add Another Speech Engine…") {
-                    showProviderGuide.toggle()
-                    providerPromptCopied = false
-                }
-                if showProviderGuide {
-                    providerGuide
-                }
                 Picker("Language", selection: presentation.binding(\.language, action: "language")) {
                     Text("Automatic").tag("auto")
                     Text("English").tag("en")
@@ -825,6 +817,7 @@ private struct JustAloudSettingsView: View {
                     }
                 }
             }
+            providerGuide
             Section("Playback") {
                 SettingsValueSlider(title: "Speed", detail: "Adjust playback speed without changing pitch.",
                     value: presentation.binding(\.speed, action: "speed"),
@@ -875,21 +868,53 @@ private struct JustAloudSettingsView: View {
     }
 
     private var providerGuide: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text("Tell your coding agent which provider to use, then paste this setup prompt. Or open the Provider Kit to install an adapter yourself.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Button(providerPromptCopied ? "Copied" : "Copy Agent Prompt") {
-                    providerPromptCopied = presentation.copyProviderPrompt()
+        Section("Add a Speech Engine") {
+            VStack(alignment: .leading, spacing: 14) {
+                Grid(alignment: .topLeading, horizontalSpacing: 18, verticalSpacing: 12) {
+                    GridRow {
+                        providerStep(1, "Paste the setup prompt", "Copy it into your coding agent.")
+                        providerStep(2, "Choose an engine", "Tell the agent which provider and voice you want.")
+                    }
+                    GridRow {
+                        providerStep(3, "Install the adapter", "Have the agent build and test it with the Provider Kit.")
+                        providerStep(4, "Connect your account", "Save the API key in the provider’s credential store. Then select Custom.")
+                    }
                 }
-                Button("Open Provider Kit", action: presentation.openProviderKit)
-                Button("Provider Folder", action: presentation.openProviderFolder)
+                HStack(spacing: 8) {
+                    Button {
+                        providerPromptCopied = presentation.copyProviderPrompt()
+                    } label: {
+                        Label(providerPromptCopied ? "Copied" : "Copy Setup Prompt",
+                              systemImage: providerPromptCopied ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Provider Kit", action: presentation.openProviderKit)
+                        .buttonStyle(.bordered)
+                    Button("Provider Folder", action: presentation.openProviderFolder)
+                        .buttonStyle(.bordered)
+                }
             }
-            .buttonStyle(.bordered)
+            .padding(.vertical, 6)
         }
-        .padding(.vertical, 5)
+    }
+
+    private func providerStep(_ number: Int, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(number.formatted())
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .frame(width: 20, height: 20)
+                .background(.quaternary, in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.callout.weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var voiceSettings: some View {

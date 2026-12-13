@@ -229,9 +229,8 @@ entry. Speak11 installations and data are not targeted.
 ## Add a speech provider
 
 [Provider Kit](Provider_Kit/README.md) defines the local adapter interface and
-includes a working sample. In **Settings → Speech**, choose **Add Another
-Speech Engine…** for the guide, a copyable setup prompt, and the provider
-folder. An installed adapter appears as a Custom engine option.
+includes a working sample. In **Settings → Speech**, find **Add a Speech Engine** for the setup steps,
+copyable prompt, and provider folder. An installed adapter appears as a Custom engine option.
 
 ## Development
 
