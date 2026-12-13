@@ -7,8 +7,8 @@ APP="$BUILD_DIR/Just Aloud.app"
 CONTENTS="$APP/Contents"
 MACOS="$CONTENTS/MacOS"
 RESOURCES="$CONTENTS/Resources"
-VERSION="${VERSION:-1.1.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-4}"
+VERSION="${VERSION:-1.1.1}"
+BUILD_NUMBER="${BUILD_NUMBER:-5}"
 SWIFT_CACHE="${SWIFT_CACHE:-$BUILD_DIR/swift-module-cache}"
 
 case "$APP" in
@@ -19,28 +19,23 @@ if [ -d "$APP" ]; then
 fi
 mkdir -p "$MACOS" "$RESOURCES" "$SWIFT_CACHE"
 for arch in arm64 x86_64; do
-    xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" -O \
+    xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" "${SWIFT_OPTIMIZATION:--Osize}" \
         "$ROOT/JustAloud.swift" -o "$BUILD_DIR/JustAloud-$arch"
-    xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" -O \
+    xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" "${SWIFT_OPTIMIZATION:--O}" \
         "$ROOT/just-aloud-audio.swift" -o "$BUILD_DIR/just-aloud-audio-$arch"
 done
 xcrun lipo -create "$BUILD_DIR/JustAloud-arm64" "$BUILD_DIR/JustAloud-x86_64" -output "$MACOS/JustAloud"
 xcrun lipo -create "$BUILD_DIR/just-aloud-audio-arm64" "$BUILD_DIR/just-aloud-audio-x86_64" -output "$RESOURCES/just-aloud-audio"
 
-# The connector is shipped with the app; setup requires no checkout or compiler.
-mkdir -p "$RESOURCES/agent" "$RESOURCES/scripts"
-cp "$ROOT"/agent/*.py "$RESOURCES/agent/"
-cp "$ROOT/agent/capabilities.json" "$ROOT/agent/README.md" "$RESOURCES/agent/"
-cp "$ROOT/scripts/install-agent.sh" "$RESOURCES/scripts/install-agent.sh"
-chmod 755 "$RESOURCES/scripts/install-agent.sh"
-
 cp "$ROOT/just-aloud.sh" "$RESOURCES/just-aloud"
 cp "$ROOT/speech-backend.sh" "$RESOURCES/speech-backend.sh"
-cp "$ROOT/headless-generate.sh" "$RESOURCES/headless-generate.sh"
 cp "$ROOT/normalize.py" "$RESOURCES/just-aloud-normalize.py"
 cp "$ROOT/tts_server.py" "$RESOURCES/just-aloud-tts-server.py"
 cp "$ROOT/install-local.sh" "$RESOURCES/just-aloud-install-local"
 cp "$ROOT/uninstall.command" "$RESOURCES/uninstall.command"
+mkdir -p "$RESOURCES/Provider_Kit/example"
+cp "$ROOT/Provider_Kit/README.md" "$ROOT/Provider_Kit/AGENT_PROMPT.txt" "$RESOURCES/Provider_Kit/"
+cp "$ROOT/Provider_Kit/example/name.txt" "$ROOT/Provider_Kit/example/synthesize" "$RESOURCES/Provider_Kit/example/"
 cp "$ROOT/Assets.xcassets/MenuBarIcon.imageset/menu-bar-template.svg" "$RESOURCES/menu-bar-template.svg"
 for file in LICENSE ATTRIBUTION.md LICENSING.md BRAND.md THIRD_PARTY_NOTICES.md CHANGES.md; do
     cp "$ROOT/$file" "$RESOURCES/$file"

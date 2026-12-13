@@ -63,15 +63,16 @@ use the verified release route above or report the source-build choice if offere
 Open the installed app through Finder or open. Verify its installed version and
 bundle identifier (space.exlumina.justaloud), then inspect its visible interface when UI tools
 are available. A running process alone is not a successful UI or feature test.
-Ask whether I want ElevenLabs cloud speech or local Kokoro before configuring an
-engine. For ElevenLabs, guide me to Settings > API Key in the app and let me enter
+Ask whether I want built-in macOS speech, ElevenLabs, Kokoro, or a custom
+speech provider. For ElevenLabs, guide me to Settings > General > API key > Manage and let me enter
 my own key directly there, where the app stores it in macOS Keychain. Never ask me
 to paste a secret into chat or put it in a command, log, or config file. Explain
 that cloud speech sends selected text to ElevenLabs and uses my provider credits.
 Help me select a voice or enter my own voice ID. Do not create an account or buy
 credits. For Kokoro on Apple Silicon, explain the additional model and Python
 downloads, then use the app's documented local-engine setup after I choose it.
-Do not install the source installer over the downloaded app.
+For another provider, use Settings > Speech > Add a Speech Engine and the bundled
+Provider Kit. Do not install the source installer over the downloaded app.
 
 Open Welcome & Setup and guide me through granting Accessibility in System
 Settings for the Option+Shift+/ selected-text shortcut. Leave permission approval

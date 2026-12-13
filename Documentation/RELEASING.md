@@ -13,7 +13,7 @@ NOTARY_PROFILE="<existing Keychain profile>" ./scripts/notarize.sh
 python3 -m venv build/packaging
 build/packaging/bin/pip install -r scripts/packaging-requirements.txt
 PACKAGING_PYTHON=build/packaging/bin/python ./scripts/package-dmg.sh
-NOTARY_PROFILE="<existing Keychain profile>" ./scripts/notarize-dmg.sh artifacts/Just-Aloud-1.0.0.dmg
+NOTARY_PROFILE="<existing Keychain profile>" ./scripts/notarize-dmg.sh artifacts/Just-Aloud-1.1.1.dmg
 ```
 
 Notarization must report Accepted. Inspect both notary logs, validate the stapled
@@ -22,7 +22,7 @@ Applications. Verify codesign, Gatekeeper, and stapling on the copied applicatio
 The DMG checksum is generated only after stapling and contains a filename, never
 a build-machine path. Keep notary logs and artifacts out of Git.
 
-Publish an explicit tag on the verified source commit. Upload the DMG and its
+Publish a `just-aloud-v<version>` tag on the verified source commit. Upload the DMG and its
 checksum, download both again, and compare bytes. Update the separate Homebrew
 tap with that exact DMG URL and SHA-256; run style, audit, livecheck, install,
 uninstall, and reinstall without zap. Preserve existing user data and Speak11.

@@ -109,4 +109,4 @@ Baseline commit: `efc02de6b2c8be25d2845dbd66885aeb15b361d2`.
 
 ## Local agent connector (unreleased)
 
-Added a local stdio MCP connector sharing the app speech backend and WAV exporter, with strict voice/settings validation, native speed, explicit post-speed and pauses, pronunciation dictionary references, presets, asynchronous cancellation, persistent idempotency and local export. Agent requests preserve exact wording and never use automatic provider fallback. Credentials remain in the existing Keychain flow. See `agent/README.md`.
+Added a local stdio MCP connector sharing the app speech backend and WAV exporter, with strict voice/settings validation, native speed, explicit post-speed and pauses, pronunciation dictionary references, presets, asynchronous cancellation, persistent idempotency and local export. Agent requests preserve exact wording and never use automatic provider fallback. Credentials remain in the existing Keychain flow. The connector was retired in Just Aloud 1.1.1. See the [Provider Kit](Provider_Kit/README.md) for current extensibility.

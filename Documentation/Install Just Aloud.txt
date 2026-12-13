@@ -12,7 +12,7 @@ An existing Speak11 installation is not changed.
 To uninstall, quit Just Aloud and move it from Applications to Trash.
 Your settings and Keychain credential are preserved.
 
-Created and maintained by Kian Konrad Tajbakhsh.
+Created and maintained by Kian Konrad.
 Based on Speak11, originally created by Stefano Martiniani.
 An independent, unofficial derivative, not affiliated with or endorsed by
 Speak11 or ElevenLabs.

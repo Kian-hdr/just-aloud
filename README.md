@@ -16,29 +16,30 @@
 </p>
 
 <p align="center">
-<a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.0/Just-Aloud-1.1.0.dmg"><img src="docs/assets/downloads/download_1.svg" width="240" height="48" alt="Download for macOS"></a>
+<a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.1/Just-Aloud-1.1.1.dmg"><img src="docs/assets/downloads/download_1.svg" width="240" height="48" alt="Download for macOS"></a>
 </p>
 
-<p align="center"><a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.0/Just-Aloud-1.1.0.dmg">DMG · v1.1.0</a></p>
+<p align="center"><a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.1/Just-Aloud-1.1.1.dmg">DMG · v1.1.1 · Universal · macOS 13+</a></p>
 
-<p align="center"><a href="#homebrew-installation">Install with Homebrew</a> · <a href="https://github.com/Kian-hdr/just-aloud/releases/tag/just-aloud-v1.1.0">Release notes</a></p>
+<p align="center"><a href="#homebrew-installation">Install with Homebrew</a> · <a href="https://github.com/Kian-hdr/just-aloud/releases/tag/just-aloud-v1.1.1">Release notes</a></p>
 
-Just Aloud is a native macOS menu-bar app that reads selected text with
-ElevenLabs or optional local Kokoro TTS, with familiar playback controls and a
-private multi-voice library.
+Just Aloud reads selected text from your Mac’s menu bar. Use ElevenLabs, built-in
+macOS speech, optional Kokoro, or an adapter for a speech provider you choose.
 
 > **Independent and unofficial.** Just Aloud is based on
 > [Speak11](https://github.com/smcantab/speak11), originally created by Stefano
 > Martiniani. It is maintained by Kian Konrad and is not affiliated
 > with or endorsed by Speak11 or ElevenLabs.
 
-| Dark appearance | Light appearance |
-|---|---|
-| ![Just Aloud main menu in dark appearance](Documentation/Screenshots/menu-dark.png) | ![Just Aloud main menu in light appearance](Documentation/Screenshots/menu-light.png) |
+## Settings
 
-| Welcome in dark appearance | Welcome in light appearance |
+| Speech and provider setup | Voices |
 |---|---|
-| ![Just Aloud welcome screen in dark appearance](Documentation/Screenshots/welcome-dark.png) | ![Just Aloud welcome screen in light appearance](Documentation/Screenshots/welcome-light.png) |
+| ![Engine, language, and provider setup controls](Documentation/Screenshots/speech-settings.png) | ![Built-in voices and the custom voice field](Documentation/Screenshots/voices-settings.png) |
+
+| Keyboard | General |
+|---|---|
+| ![Shortcut and Accessibility settings](Documentation/Screenshots/keyboard-settings.png) | ![Credit usage, recording retention, and application settings](Documentation/Screenshots/general-settings.png) |
 
 ## Set up with your AI agent
 
@@ -49,7 +50,8 @@ permissions or configuration you need to complete yourself.
 
 ## Features
 
-- Pause and resume without losing position
+- Streams ElevenLabs audio into playback as it arrives, while the request is still running
+- Pause and resume without losing position, including the keyboard play/pause key
 - Skip backward or forward 10 seconds and stop playback
 - Download the complete generated recording as a WAV, without regenerating
   speech or spending additional synthesis credits
@@ -64,6 +66,21 @@ permissions or configuration you need to complete yourself.
 - Native first-launch welcome and setup screen, reopenable from the app menu
 - Native Open at Login control under Settings, with macOS approval-state feedback
 
+### Streaming playback
+
+ElevenLabs playback starts from the first usable audio samples, without waiting
+for the whole sentence to download. The selected voice, model, and delivery
+settings stay the same. Network and synthesis time still precede the first audio.
+Pause/resume, pitch-preserving playback speed, sentence pauses, media keys, and
+Right Shift controls remain available. Seeking is limited to audio already
+received. If a network stall empties the audio buffer, playback waits and resumes
+when more audio arrives. Changing voice or speed restarts the current sentence so
+unread words cannot be skipped while the full duration is still unknown.
+
+The complete received audio is retained privately for WAV export. Failed or
+cancelled streams do not replace the previous complete recording. Streaming uses
+24 kHz mono PCM; local synthesis uses the installed Kokoro runtime. An older audio helper falls back to buffered playback.
+
 ### Download a recording
 
 Use the download arrow to the right of the playback controls. It saves a WAV
@@ -71,38 +88,33 @@ to Downloads, preserving the recorded playback speed and sentence pauses.
 If generation is still running, the download waits for the full recording.
 Manual pauses, seeking, and replaying are not added to the exported audio.
 An interrupted or failed generation does not replace the previous complete
-recording. You can listen first and download afterward, until you quit the app.
+recording. The most recent completed recording is available for one hour after playback or until you quit the app. Downloads are permanent copies.
 
 ### Menu layout
 
 Playback controls stay at the top, followed by Voice, Speed, and Sentence Pause.
-Credit usage remains visible directly above **Settings**, for example:
-`Credits: 12,450 / 30,000 used · 41.5%`. It displays used credits, not the
-remaining balance, and calculates the percentage from the reported allowance.
-Large balances use compact values such as `5.41M / 33.10M` to preserve the
-menu's original width. Hover over the row for exact numbers; VoiceOver also reads
-the exact balance. The percentage always uses the full, unrounded values.
-The last successful balance is cached for the app session and shown immediately
-when reopening the menu. A background refresh runs on each open and after speech
-generation finishes. Failed refreshes retain that balance with a **stale** label;
-without a balance, the row says **Credits unavailable**. A missing or zero
-allowance shows **N/A** for the percentage.
+A meter above **Settings** fills as ElevenLabs credits are used.
+The exact number of credits left appears directly below it. General Settings
+shows credits used, credits remaining, the plan allowance, and the reset date
+when ElevenLabs provides it. Hover for the exact balance and
+refresh time. If a refresh fails, the last verified balance is marked **Last
+known**. With no verified balance, the row shows the current status.
 
 Usage refreshes only read ElevenLabs'
 [subscription endpoint](https://elevenlabs.io/docs/api-reference/user/subscription/get/).
 They never generate speech or make additional TTS requests. The ElevenLabs
 balance remains accessible even when the local speech engine is selected.
 
-**Settings** contains Speech Engine, Model, Stability, Similarity, API Key,
-and Open at Login, without an extra advanced-settings submenu.
-ElevenLabs-only settings are hidden when using the local engine.
-
-**AI Connector** in Settings explains how local AI assistants can search voices,
-create narration and previews, save delivery presets, track/cancel jobs, and
-export completed WAV audio. Install the optional connector from the app and copy
-its stdio setup instructions. Python 3.9+ is required; a developer checkout and
-Xcode are not required for a bundled app. See [connector setup and limits](agent/README.md).
-The connector is included in the 1.1.0 release.
+**Settings** groups engine, language, playback, models, and offline fallback
+under **Speech**, voice choices under **Voices**, shortcuts under **Keyboard**, and
+account, startup controls, and About under **General**. Automatic speech uses the selected offline engine when ElevenLabs
+is unavailable before playback starts. Built-in macOS voices need no separate
+model installation. Select Kokoro if it is installed, or choose None to
+disable automatic fallback. Choose
+**Change shortcut** to record a key or key combination, or **Restore default**
+to bring back Right Shift and Option–Shift–/. Recorded shortcuts support
+single press, double press, or hold to read until released. The app uses macOS Accessibility
+and does not need Karabiner.
 
 Existing Style and Speaker Boost preferences are preserved even though they
 no longer have main-menu controls. Unsupported model options are not sent.
@@ -113,14 +125,14 @@ no longer have main-menu controls. Unsupported model options are not sent.
 - Universal app for Apple Silicon and Intel; local runtime validation was
   performed on Apple Silicon
 - Apple Silicon for optional local Kokoro TTS
-- An ElevenLabs API key for cloud synthesis
-- Accessibility permission for the global `⌥⇧/` shortcut
+- An ElevenLabs API key when using ElevenLabs. Built-in macOS speech works offline.
+- Accessibility permission for Right Shift taps and the global `⌥⇧/` shortcut
 
 ## Install
 
 ### Direct download
 
-Download [Just-Aloud-1.1.0.dmg](https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.0/Just-Aloud-1.1.0.dmg),
+Download [Just-Aloud-1.1.1.dmg](https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.1/Just-Aloud-1.1.1.dmg),
 open the disk image, and drag **Just Aloud.app** onto **Applications**.
 Eject the disk image and open Just Aloud from Applications. No Homebrew or
 installation script is required. Releases use Developer ID signing and are notarized by Apple.
@@ -141,8 +153,7 @@ For the interactive source installer, double-click `install.command` or run:
 ### Homebrew installation
 
 ```bash
-brew tap kian-hdr/apps
-brew install --cask just-aloud
+brew install --cask kian-hdr/apps/just-aloud
 ```
 
 Homebrew installs the same signed and notarized application published on the
@@ -152,16 +163,16 @@ GitHub release.
 
 1. Create an API key in your ElevenLabs account with Text-to-Speech and User
    Read access.
-2. Open the Just Aloud menu and choose **Settings → API Key…**. The key is stored in macOS
-   Keychain, not in the config file.
-3. Choose **Voice → Add Custom Voice ID…** and paste a voice ID.
+2. Open **Settings → General → API key → Manage…**. Just Aloud stores the key
+   in macOS Keychain.
+3. To add a custom voice, open **Settings → Voices** and paste its ElevenLabs voice ID.
 4. Just Aloud fetches the voice name and stores the name and ID locally.
 
 ## Accessibility setup
 
 On first launch, choose **Enable…** in Welcome & Setup and allow Just Aloud in
 **System Settings → Privacy & Security → Accessibility**. This permission is
-used only to read selected text when you press the global `⌥⇧/` shortcut. You
+used for Right Shift playback taps and reading selected text with `⌥⇧/`. You
 can reopen the guidance from **Just Aloud → Welcome & Setup…**.
 
 The upstream preset voice IDs are part of Speak11's public stable source. Custom
@@ -169,7 +180,18 @@ voice IDs are personal data and are never included in this repository.
 
 ## Playback
 
-Select text in any app and press `⌥⇧/`. The media row provides Back 10 seconds,
+Select text in any app and double-tap **Right Shift** to start reading. During
+an active Just Aloud speech session, tap Right Shift once to pause and again to
+resume from the same position. **Hold Right Shift for half a second** to read
+while held; release to stop the reading started by that hold. If a session
+already exists, holding resumes it and releasing pauses it without losing its
+position. These gestures control Just Aloud only. Tap briefly
+(release within 350 ms), with both releases within 400 ms to start. Shift with
+another key, modifier, mouse click, or scrolling retains normal behavior and
+cancels the gesture. Right Option/AltGr no longer triggers speech.
+
+The existing `⌥⇧/` read/stop shortcut and keyboard play/pause key remain available.
+The media row provides Back 10 seconds,
 Pause/Resume, Forward 10 seconds, and Stop. The waveform animates only during
 audible playback. It remains static during network/model generation,
 inter-sentence pauses, pause, stop, and idle states.
@@ -178,14 +200,15 @@ inter-sentence pauses, pause, stop, and idle states.
 
 - With ElevenLabs active, selected text and the selected voice ID are sent to
   ElevenLabs to synthesize audio.
-- With local Kokoro active, synthesis runs on the Mac after the user downloads
-  the model and Python dependencies.
+- Built-in macOS speech runs locally. Kokoro also runs locally after its model
+  and Python dependencies are installed.
+- Custom adapters receive selected text and use their own credentials. Review
+  the adapter and the provider it contacts before using it with sensitive text.
 - API keys are stored as generic passwords in macOS Keychain.
 - Preferences and voice IDs are stored in `~/.config/just-aloud/config`.
 - Runtime data and optional local-TTS files use `~/.local/share/just-aloud/`.
-- Generated audio chunks are retained privately in the macOS temporary folder
-  for the current app session. A newer complete recording replaces the previous
-  one; partial requests do not. Quitting removes the temporary recordings.
+- The most recent complete recording stays in the macOS temporary folder for up
+  to one hour after playback or until you quit. Partial requests do not replace it.
 - Files are saved permanently to Downloads only after pressing Download.
   Quitting the app never removes those explicitly downloaded files.
 - Just Aloud does not include analytics or telemetry.
@@ -222,11 +245,18 @@ For a source installation, `uninstall.command` performs a full cleanup. It remov
 Quick Action, config, runtime data, Keychain item, login item, and Accessibility
 entry. Speak11 installations and data are not targeted.
 
-## Local AI agent connector
+## Add a speech provider with a coding agent
 
-Generate narration, search voices, save presets and export audio through a local
-stdio MCP server backed by the same speech helpers as the app. See
-[installation, tools and agent examples](agent/README.md). No release is required.
+1. Open **Settings → Speech → Add a Speech Engine** and select **Copy Setup Prompt**.
+2. Paste the prompt into a coding agent that can use files and run commands on your Mac.
+   Tell it which speech provider and voice you want.
+3. Let the agent build and test an adapter with the [Provider Kit](Provider_Kit/README.md).
+   Configure the provider’s credentials through its own secure setup.
+4. Reopen Settings, choose **Custom** under Engine, and select the installed provider.
+
+The bundled kit includes an offline macOS example and a
+[plain-text agent prompt](Provider_Kit/AGENT_PROMPT.txt). The adapter interface
+also works for developers who prefer to write one themselves.
 
 ## Development
 

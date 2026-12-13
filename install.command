@@ -617,9 +617,9 @@ if [ "$settings_result" = "Install" ]; then
     <key>CFBundleName</key>
     <string>Just Aloud</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>5</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.1</string>
     <key>NSHumanReadableCopyright</key>
     <string>© 2026 Kian Konrad. Just Aloud brand artwork reserved.</string>
     <key>LSMinimumSystemVersion</key>
@@ -687,7 +687,7 @@ fi
 
 # ── Done ──────────────────────────────────────────────────────────
 if [ "${settings_result:-}" = "Install" ] && [ "${compile_ok:-1}" -eq 0 ]; then
-    _DONE_MSG="Just Aloud is installed!\n\n⌥⇧/ (Option + Shift + /) speaks your selection anywhere — including Electron apps like Beeper, Slack, and VS Code.\n\nThe ⊶ icon in your menu bar lets you change voice, model, and speed.\n\nFirst use: open the menu bar icon and grant Accessibility access when prompted."
+    _DONE_MSG="Just Aloud is installed!\n\n⌥⇧/ (Option + Shift + /) speaks your selection anywhere — including Electron apps like Beeper, Slack, and VS Code.\n\nThe ⊶ icon in your menu bar lets you change voice, model, and speed.\n\nFor a system-wide shortcut, open Just Aloud Settings, choose Keyboard, and open Accessibility Settings."
     if [ "${mlx_ok:-1}" -eq 0 ]; then
         _DONE_MSG="$_DONE_MSG\n\nLocal TTS is ready — the Kokoro voice model has been downloaded."
     fi

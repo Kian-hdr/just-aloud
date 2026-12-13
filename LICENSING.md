@@ -1,4 +1,8 @@
-# Licensing
+# Just Aloud Sources and Licenses
+
+Just Aloud is maintained by Kian Konrad and is based on Speak11 by Stefano
+Martiani. See the [source repository](https://github.com/Kian-hdr/just-aloud)
+and [attribution](ATTRIBUTION.md).
 
 ## Source code
 

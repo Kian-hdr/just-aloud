@@ -6,8 +6,25 @@
 import AVFoundation
 import CoreAudio
 import Foundation
+import NaturalLanguage
 
-private let playbackStateFile = (NSTemporaryDirectory() as NSString)
+// Fail the line protocol explicitly rather than hanging the caller or claiming
+// that a sentence which never played has finished successfully.
+private func queueFailure(_ message: String) -> Never {
+    writePlaybackState("idle")
+    fputs("ERROR: \(message)\n", stderr)
+    print("ERROR")
+    fflush(stdout)
+    exit(1)
+}
+
+// Honor the same temporary-directory contract as the shell worker. Foundation
+// may otherwise resolve a different user temp directory than an injected TMPDIR.
+private let audioRuntimeDirectory: String = {
+    if let path = ProcessInfo.processInfo.environment["TMPDIR"], path.hasPrefix("/") { return path }
+    return NSTemporaryDirectory()
+}()
+private let playbackStateFile = (audioRuntimeDirectory as NSString)
     .appendingPathComponent("just_aloud_audio_state")
 
 private func writePlaybackState(_ state: String) {
@@ -72,7 +89,8 @@ func unmute() -> Bool {
 
 private struct PlayItem {
     let index: Int
-    let file: AVAudioFile
+    let file: AVAudioFile?
+    let streamPath: String?
     let duration: Double
     let rate: Float
     let epoch: String
@@ -80,6 +98,39 @@ private struct PlayItem {
     let sentLen: String
     let statusFile: String
     let pauseMs: Int
+}
+
+private struct StreamRenderWatchdog {
+    enum Outcome {
+        case finished
+        case stalled
+    }
+
+    private var furthestFrame: AVAudioFramePosition?
+    private var lastProgress: TimeInterval?
+    private var reachedTail: TimeInterval?
+
+    mutating func noteCompletion(at time: TimeInterval) {
+        lastProgress = time
+    }
+
+    mutating func check(frame: AVAudioFramePosition, at time: TimeInterval,
+                        renderedTail: Bool, outputLatency: TimeInterval) -> Outcome? {
+        if furthestFrame.map({ frame > $0 }) ?? true {
+            furthestFrame = frame
+            lastProgress = time
+        }
+        if renderedTail {
+            if reachedTail == nil { reachedTail = time }
+            // Give already-rendered samples time to leave the device before
+            // treating a missing final callback as a completed sentence.
+            if let reachedTail, time - reachedTail >= outputLatency + 0.25 { return .finished }
+        } else {
+            reachedTail = nil
+        }
+        if let lastProgress, time - lastProgress >= max(5, outputLatency + 2) { return .stalled }
+        return nil
+    }
 }
 
 class QueuePlayer: NSObject {
@@ -95,7 +146,22 @@ class QueuePlayer: NSObject {
     private var playbackToken = 0
     private var sentencePauseOverrideMs: Int?
     private var controlTimer: Timer?
-    private let controlFile = (NSTemporaryDirectory() as NSString)
+    private var streamTimer: Timer?
+    private var streamReadFrame: AVAudioFramePosition = 0
+    private var streamPendingBuffers = 0
+    private var streamPendingFrames: AVAudioFramePosition = 0
+    private var streamPlayerStarted = false
+    private var streamWatchdog = StreamRenderWatchdog()
+    private var streamHandle: FileHandle?
+    private let streamSampleRate = 24_000.0
+
+    private func streamTrace(_ event: String) {
+        if ProcessInfo.processInfo.environment["JUST_ALOUD_STREAM_TRACE"] == "1" {
+            fputs("STREAM \(event)\n", stderr)
+            fflush(stderr)
+        }
+    }
+    private let controlFile = (audioRuntimeDirectory as NSString)
         .appendingPathComponent("just_aloud_audio_control")
 
     func start() {
@@ -109,23 +175,32 @@ class QueuePlayer: NSObject {
         DispatchQueue.global().async { [self] in
             var receivedItems = 0
             while let line = readLine() {
-                let parts = line.split(separator: "\t", maxSplits: 6, omittingEmptySubsequences: false)
-                guard parts.count >= 5 else { continue }
+                let parts = line.split(separator: "\t", maxSplits: 7, omittingEmptySubsequences: false)
+                guard parts.count >= 5 else { queueFailure("invalid playback record") }
                 let path = String(parts[0])
-                let url = URL(fileURLWithPath: path)
-                guard let file = try? AVAudioFile(forReading: url) else {
-                    fputs("ERROR: cannot open \(path)\n", stderr)
-                    continue
+                let streaming = parts.count == 8 && parts[7] == "pcm-stream"
+                if parts.count == 8 && !streaming { queueFailure("invalid streaming record") }
+                let file: AVAudioFile?
+                if streaming {
+                    file = nil
+                } else {
+                    guard let readable = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
+                          readable.length > 0, readable.processingFormat.sampleRate > 0 else {
+                        queueFailure("cannot open generated audio or audio is empty")
+                    }
+                    file = readable
                 }
                 let requestedRate = Float(parts.count >= 7 ? (Double(parts[6]) ?? 1.0) : 1.0)
+                guard requestedRate.isFinite else { queueFailure("invalid playback rate") }
                 let rate = min(max(requestedRate, 0.5), 4.0)
-                let sourceDuration = Double(file.length) / file.processingFormat.sampleRate
+                let sourceDuration = file.map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0
                 let effectiveDuration = sourceDuration / Double(rate)
                 let pauseMs = parts.count >= 6 ? (Int(parts[5]) ?? 0) : 0
                 receivedItems += 1
                 let item = PlayItem(
                     index: receivedItems,
                     file: file,
+                    streamPath: streaming ? path : nil,
                     duration: effectiveDuration,
                     rate: rate,
                     epoch: String(parts[1]),
@@ -153,14 +228,25 @@ class QueuePlayer: NSObject {
         // Sentence generation and configured inter-sentence pauses are standby,
         // not active audio playback.
         writePlaybackState("idle")
+        streamTimer?.invalidate()
+        streamTimer = nil
+        try? streamHandle?.close()
+        streamHandle = nil
+        streamPendingBuffers = 0
+        streamPendingFrames = 0
+        streamPlayerStarted = false
+        streamWatchdog = StreamRenderWatchdog()
         guard !queue.isEmpty else {
-            engine?.stop()
-            engine = nil
-            playerNode = nil
-            timePitch = nil
+            if !usesStreamGraph || !stdinOpen {
+                engine?.stop()
+                engine = nil
+                playerNode = nil
+                timePitch = nil
+                usesStreamGraph = false
+            }
             current = nil
             playing = false
-            paused = false
+            // Preserve an explicit pause while waiting for the next sentence.
             if !stdinOpen { CFRunLoopStop(CFRunLoopGetMain()) }
             return
         }
@@ -170,9 +256,9 @@ class QueuePlayer: NSObject {
 
         let startPlaying = { [weak self] in
             guard let self = self else { return }
-            let status = "\(item.epoch)\n\(String(format: "%.3f", item.duration))\n\(item.offset)\n\(item.sentLen)\n"
+            let status = "\(item.epoch)\n\(String(format: "%.3f", item.duration))\n\(item.offset)\n\(item.sentLen)\n" + (item.streamPath == nil ? "" : "pcm-stream\n")
             try? status.write(toFile: item.statusFile, atomically: true, encoding: .utf8)
-            self.play(item)
+            if item.streamPath != nil { self.playStream(item) } else { self.play(item) }
         }
 
         let effectivePause = sentencePauseOverrideMs ?? item.pauseMs
@@ -188,7 +274,12 @@ class QueuePlayer: NSObject {
         }
     }
 
+    private var usesStreamGraph = false
+
     private func play(_ item: PlayItem) {
+        engine?.stop()
+        usesStreamGraph = false
+        guard let file = item.file else { queueFailure("missing generated audio") }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         let pitch = AVAudioUnitTimePitch()
@@ -197,8 +288,8 @@ class QueuePlayer: NSObject {
 
         engine.attach(player)
         engine.attach(pitch)
-        engine.connect(player, to: pitch, format: item.file.processingFormat)
-        engine.connect(pitch, to: engine.mainMixerNode, format: item.file.processingFormat)
+        engine.connect(player, to: pitch, format: file.processingFormat)
+        engine.connect(pitch, to: engine.mainMixerNode, format: file.processingFormat)
 
         self.engine = engine
         self.playerNode = player
@@ -217,23 +308,20 @@ class QueuePlayer: NSObject {
                 writePlaybackState("playing")
             }
         } catch {
-            writePlaybackState("idle")
-            fputs("ERROR: playback failed: \(error)\n", stderr)
-            print("DONE")
-            fflush(stdout)
-            playNext()
+            queueFailure("audio playback could not start")
         }
     }
 
     private func schedule(_ item: PlayItem, from frame: AVAudioFramePosition, token: Int) {
-        let remaining = max(0, item.file.length - frame)
+        guard let file = item.file else { queueFailure("missing generated audio") }
+        let remaining = max(0, file.length - frame)
         guard remaining > 0 else {
             finishCurrent(token: token)
             return
         }
         let frameCount = AVAudioFrameCount(min(remaining, AVAudioFramePosition(UInt32.max)))
         playerNode?.scheduleSegment(
-            item.file,
+            file,
             startingFrame: frame,
             frameCount: frameCount,
             at: nil,
@@ -245,8 +333,19 @@ class QueuePlayer: NSObject {
 
     private func finishCurrent(token: Int) {
         guard token == playbackToken else { return }
+        // Stopping the node can deliver callbacks for buffers that belonged
+        // to this sentence even after the next sentence has been queued.
+        playbackToken += 1
         writePlaybackState("idle")
-        engine?.stop()
+        streamTimer?.invalidate()
+        streamTimer = nil
+        try? streamHandle?.close()
+        streamHandle = nil
+        if usesStreamGraph {
+            playerNode?.stop()
+        } else {
+            engine?.stop()
+        }
         print("DONE")
         fflush(stdout)
         playNext()
@@ -258,7 +357,8 @@ class QueuePlayer: NSObject {
               let playerTime = player.playerTime(forNodeTime: renderTime) else {
             return scheduledStartFrame
         }
-        return scheduledStartFrame + max(0, playerTime.sampleTime)
+        let frame = scheduledStartFrame + max(0, playerTime.sampleTime)
+        return current?.streamPath == nil ? frame : min(frame, streamReadFrame)
     }
 
     private func setPaused(_ shouldPause: Bool) {
@@ -266,30 +366,44 @@ class QueuePlayer: NSObject {
             paused = shouldPause
             return
         }
+        if paused != shouldPause { streamWatchdog = StreamRenderWatchdog() }
         if shouldPause && !paused {
             playerNode?.pause()
             paused = true
             writePlaybackState("paused")
         } else if !shouldPause && paused {
-            playerNode?.play()
             paused = false
-            writePlaybackState("playing")
+            if current?.streamPath != nil && streamPendingBuffers == 0 {
+                writePlaybackState("idle")
+            } else {
+                playerNode?.play()
+                writePlaybackState("playing")
+            }
         }
     }
 
     private func seek(byOutputSeconds seconds: Double) {
-        guard let item = current,
-              let player = playerNode,
-              item.file.length > 1 else { return }
-
-        let sampleRate = item.file.processingFormat.sampleRate
-        let sourceDelta = seconds * sampleRate * Double(item.rate)
-        let currentFrame = currentSourceFrame()
-        let target = min(
-            max(AVAudioFramePosition(0), currentFrame + AVAudioFramePosition(sourceDelta.rounded())),
-            item.file.length - 1
-        )
-
+        guard let item = current, let player = playerNode else { return }
+        if let path = item.streamPath {
+            let received = receivedStreamFrames(path)
+            guard received > 1 else { return }
+            let delta = AVAudioFramePosition((seconds * streamSampleRate * Double(item.rate)).rounded())
+            let target = min(max(0, currentSourceFrame() + delta), received - 1)
+            playbackToken += 1
+            player.stop()
+            streamReadFrame = target
+            scheduledStartFrame = target
+            streamPendingBuffers = 0
+            streamPendingFrames = 0
+            streamPlayerStarted = false
+            streamWatchdog = StreamRenderWatchdog()
+            streamTrace("seek frame=\(target) received=\(received) paused=\(paused)")
+            pumpStream(item)
+            return
+        }
+        guard let file = item.file, file.length > 1 else { return }
+        let sourceDelta = seconds * file.processingFormat.sampleRate * Double(item.rate)
+        let target = min(max(AVAudioFramePosition(0), currentSourceFrame() + AVAudioFramePosition(sourceDelta.rounded())), file.length - 1)
         playbackToken += 1
         let token = playbackToken
         player.stop()
@@ -301,6 +415,158 @@ class QueuePlayer: NSObject {
             player.play()
             writePlaybackState("playing")
         }
+    }
+
+    private func receivedStreamFrames(_ path: String) -> AVAudioFramePosition {
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
+        return bytes / 2
+    }
+
+    private func playStream(_ item: PlayItem) {
+        // All cloud PCM sentences share one format. Keep the output engine
+        // active across sentence boundaries and reset only the source timeline.
+        if !usesStreamGraph {
+            let engine = AVAudioEngine()
+            let player = AVAudioPlayerNode()
+            let pitch = AVAudioUnitTimePitch()
+            let format = AVAudioFormat(standardFormatWithSampleRate: streamSampleRate, channels: 1)!
+            engine.attach(player)
+            engine.attach(pitch)
+            engine.connect(player, to: pitch, format: format)
+            engine.connect(pitch, to: engine.mainMixerNode, format: format)
+            self.engine = engine
+            playerNode = player
+            timePitch = pitch
+            usesStreamGraph = true
+            streamTrace("graph configured")
+        }
+        timePitch?.rate = item.rate
+        streamReadFrame = 0
+        scheduledStartFrame = 0
+        streamPendingBuffers = 0
+        streamPendingFrames = 0
+        streamPlayerStarted = false
+        playbackToken += 1
+        // Do not activate output until valid response headers and PCM arrive.
+        streamTimer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [weak self] _ in
+            self?.pumpStream(item)
+        }
+        writeStreamWaitingState()
+        pumpStream(item)
+    }
+
+    private func pumpStream(_ item: PlayItem) {
+        guard current?.index == item.index, let path = item.streamPath else { return }
+        let marker = (try? String(contentsOfFile: path + ".done", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A producer opening a marker before writing must not fail playback.
+        let terminal = marker?.isEmpty == false ? marker : nil
+        if let terminal, terminal != "OK" { queueFailure("stream generation failed") }
+        let ready = (try? String(contentsOfFile: path + ".ready", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) == "OK"
+        if !ready {
+            if terminal != nil { queueFailure("stream response was not accepted") }
+            return
+        }
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
+        if terminal == "OK" && (bytes == 0 || bytes % 2 != 0) { queueFailure("stream audio is empty or truncated") }
+        let availableFrames = bytes / 2
+        let duration = Double(availableFrames) / streamSampleRate / Double(item.rate)
+        let status = "\(item.epoch)\n\(String(format: "%.3f", duration))\n\(item.offset)\n\(item.sentLen)\npcm-stream\n"
+        try? status.write(toFile: item.statusFile, atomically: true, encoding: .utf8)
+        if streamHandle == nil && availableFrames > 0 {
+            do { streamHandle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path)) }
+            catch { queueFailure("cannot read streaming audio") }
+        }
+        // dataPlayedBack callbacks include output-device latency. Queue enough
+        // *output* time to cover Bluetooth latency at every playback rate, and
+        // wait for a small jitter reserve before starting/restarting the node.
+        // Keep the remainder on disk so long passages do not grow RAM usage.
+        let outputLatency = max(0, engine?.outputNode.presentationLatency ?? 0)
+        let queueFrames = AVAudioFramePosition(ceil((1.5 + outputLatency) * streamSampleRate * Double(item.rate)))
+        let prebufferFrames = AVAudioFramePosition(ceil(0.35 * streamSampleRate * Double(item.rate)))
+        if !streamPlayerStarted && terminal == nil && availableFrames - scheduledStartFrame < prebufferFrames {
+            writeStreamWaitingState()
+            return
+        }
+        let token = playbackToken
+        let format = AVAudioFormat(standardFormatWithSampleRate: streamSampleRate, channels: 1)!
+        while streamPendingFrames < queueFrames && streamReadFrame < availableFrames {
+            let count = Int(min(2400, availableFrames - streamReadFrame))
+            // Coalesce incoming packets rather than queueing many tiny buffers.
+            if count < 2400 && terminal == nil { break }
+            let data: Data
+            do {
+                try streamHandle?.seek(toOffset: UInt64(streamReadFrame * 2))
+                guard let received = try streamHandle?.read(upToCount: count * 2), received.count == count * 2 else {
+                    queueFailure("stream audio could not be read")
+                }
+                data = received
+            } catch { queueFailure("stream audio could not be read") }
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
+                  let output = buffer.floatChannelData?[0] else { queueFailure("stream buffer unavailable") }
+            buffer.frameLength = AVAudioFrameCount(count)
+            data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                for index in 0..<count {
+                    let value = UInt16(bytes[index * 2]) | UInt16(bytes[index * 2 + 1]) << 8
+                    output[index] = Float(Int16(bitPattern: value)) / 32768
+                }
+            }
+            streamTrace("schedule frame=\(streamReadFrame) frames=\(count) terminal=\(terminal ?? "pending")")
+            streamReadFrame += AVAudioFramePosition(count)
+            streamPendingBuffers += 1
+            streamPendingFrames += AVAudioFramePosition(count)
+            playerNode?.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self, token == self.playbackToken else { return }
+                    self.streamPendingBuffers -= 1
+                    self.streamPendingFrames -= AVAudioFramePosition(count)
+                    self.streamWatchdog.noteCompletion(at: ProcessInfo.processInfo.systemUptime)
+                    if self.streamPendingBuffers == 0 {
+                        // Reset the node timeline across an underrun so source
+                        // positions never advance through missing network audio.
+                        self.playerNode?.stop()
+                        self.scheduledStartFrame = self.streamReadFrame
+                        self.streamPlayerStarted = false
+                        self.streamWatchdog = StreamRenderWatchdog()
+                        self.writeStreamWaitingState()
+                    }
+                    self.pumpStream(item)
+                }
+            }
+        }
+        if streamPendingBuffers > 0 && !streamPlayerStarted {
+            do { if engine?.isRunning != true { try engine?.start() } }
+            catch { queueFailure("stream audio playback could not start") }
+            streamPlayerStarted = true
+            streamTrace("start queuedFrames=\(streamPendingFrames) rate=\(item.rate) outputLatency=\(outputLatency)")
+            if paused { writePlaybackState("paused") }
+            else { playerNode?.play(); writePlaybackState("playing") }
+        }
+        if terminal == "OK" && streamPendingBuffers == 0 && streamReadFrame >= availableFrames {
+            streamTrace("complete frame=\(streamReadFrame)")
+            finishCurrent(token: playbackToken)
+            return
+        }
+        // A device or graph transition can leave buffers queued with no
+        // callback. Do not treat a network gap or user pause as stalled audio.
+        if !paused && streamPlayerStarted && streamPendingBuffers > 0 {
+            let frame = currentSourceFrame()
+            let renderedTail = terminal == "OK" && frame >= availableFrames
+                && engine?.isRunning == true && playerNode?.isPlaying == true
+            switch streamWatchdog.check(frame: frame, at: ProcessInfo.processInfo.systemUptime,
+                                        renderedTail: renderedTail, outputLatency: outputLatency) {
+            case .finished:
+                streamTrace("complete frame=\(frame) confirmed by render position")
+                finishCurrent(token: playbackToken)
+            case .stalled:
+                queueFailure("audio output stopped progressing")
+            case nil:
+                break
+            }
+        }
+    }
+
+    private func writeStreamWaitingState() {
+        writePlaybackState(paused ? "paused" : "idle")
     }
 
     private func consumeControls() {
@@ -430,6 +696,28 @@ private func exportRecording(from directory: URL, to destination: URL) throws {
     }
 }
 
+private func pcmToWav(from source: URL, to destination: URL) throws {
+    let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
+    let bytes = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
+    guard bytes > 0, bytes % 2 == 0, bytes <= UInt64(UInt32.max) - 36,
+          !FileManager.default.fileExists(atPath: destination.path) else { throw RecordingError.invalidManifest }
+    var header = Data()
+    func ascii(_ value: String) { header.append(value.data(using: .ascii)!) }
+    func uint16(_ value: UInt16) { var little = value.littleEndian; withUnsafeBytes(of: &little) { header.append(contentsOf: $0) } }
+    func uint32(_ value: UInt32) { var little = value.littleEndian; withUnsafeBytes(of: &little) { header.append(contentsOf: $0) } }
+    ascii("RIFF"); uint32(UInt32(bytes + 36)); ascii("WAVEfmt "); uint32(16)
+    uint16(1); uint16(1); uint32(24_000); uint32(48_000); uint16(2); uint16(16)
+    ascii("data"); uint32(UInt32(bytes))
+    // O_EXCL avoids overwriting a file created between the existence check and open.
+    let descriptor = open(destination.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+    guard descriptor >= 0 else { throw RecordingError.invalidManifest }
+    let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    let input = try FileHandle(forReadingFrom: source)
+    defer { try? input.close(); try? output.close() }
+    try output.write(contentsOf: header)
+    while let block = try input.read(upToCount: 65_536), !block.isEmpty { try output.write(contentsOf: block) }
+}
+
 // ── Main ─────────────────────────────────────────────────────────
 
 guard CommandLine.arguments.count >= 2 else {
@@ -438,6 +726,33 @@ guard CommandLine.arguments.count >= 2 else {
 }
 
 switch CommandLine.arguments[1] {
+case "supports-pcm-stream":
+    print("pcm-stream-v1")
+    exit(0)
+case "pcm-to-wav":
+    do {
+        guard CommandLine.arguments.count == 4 else { throw RecordingError.invalidManifest }
+        try pcmToWav(from: URL(fileURLWithPath: CommandLine.arguments[2]),
+                     to: URL(fileURLWithPath: CommandLine.arguments[3]))
+        exit(0)
+    } catch {
+        fputs("Streaming audio could not be archived.\n", stderr)
+        exit(1)
+    }
+case "detect-language":
+    let data = FileHandle.standardInput.readDataToEndOfFile()
+    let text = String(data: data, encoding: .utf8) ?? ""
+    let recognizer = NLLanguageRecognizer()
+    recognizer.processString(text)
+    let hypotheses = recognizer.languageHypotheses(withMaximum: 1)
+    if let language = recognizer.dominantLanguage,
+       [.german, .english].contains(language),
+       (hypotheses[language] ?? 0) >= 0.6 {
+        print(language.rawValue)
+    } else {
+        print("")
+    }
+    exit(0)
 case "check-recording", "export-recording":
     do {
         guard CommandLine.arguments.count >= 3 else { throw RecordingError.invalidManifest }

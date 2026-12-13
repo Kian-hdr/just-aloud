@@ -12,6 +12,8 @@ Two modes:
 
 import fcntl
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 import signal
 import socket
@@ -19,7 +21,6 @@ import sys
 import tempfile
 import threading
 import time
-import traceback
 
 # ── Paths ────────────────────────────────────────────────────────────
 
@@ -35,15 +36,22 @@ IDLE_TIMEOUT = int(os.environ.get("JUST_ALOUD_IDLE_TIMEOUT", "300"))
 # ── Logging ──────────────────────────────────────────────────────────
 
 
+logger = logging.getLogger("just-aloud.kokoro")
+logger.propagate = False
+
+
 def log(msg):
-    """Append a timestamped line to the shared log file."""
-    try:
-        with open(LOG_FILE, "a") as f:
-            f.write(
-                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] tts_server: {msg}\n"
-            )
-    except OSError:
-        pass
+    """Keep local lifecycle diagnostics to two bounded files."""
+    if not logger.handlers:
+        try:
+            handler = RotatingFileHandler(LOG_FILE, maxBytes=128 * 1024,
+                                          backupCount=1, encoding="utf-8")
+        except OSError:
+            return
+        handler.setFormatter(logging.Formatter("%(asctime)s tts_server: %(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+    logger.info(msg)
 
 
 # ── Globals ──────────────────────────────────────────────────────────
@@ -183,7 +191,6 @@ def handle_client(conn):
         speed = request.get("speed", "1.00")
         lang_code = request.get("lang_code", "b")
 
-        log(f"request: text_len={len(text)} voice={voice} speed={speed} lang={lang_code}")
 
         with generation_lock:
             audio_file = generate_audio(
@@ -193,12 +200,11 @@ def handle_client(conn):
 
         response = json.dumps({"status": "ok", "audio_file": audio_file})
         conn.sendall((response + "\n").encode("utf-8"))
-        log(f"response: {audio_file}")
 
     except CancelledError:
         log("generation cancelled (client disconnected)")
     except Exception as e:
-        log(f"error: {e}\n{traceback.format_exc()}")
+        log(f"generation error: {type(e).__name__}")
         try:
             response = json.dumps({"status": "error", "message": str(e)})
             conn.sendall((response + "\n").encode("utf-8"))
