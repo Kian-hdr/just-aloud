@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2
+
+- Restore blue fill to the menu bar’s usage meter, speed slider, and sentence pause slider.
+- Give the remaining credit count a smaller type size and more space below the meter.
+- Align Welcome & Setup and Import Speak11 Settings on one row in General.
+- Share version metadata across the source installer, build, and packaging scripts.
+
 ## 1.1.1
 
 - Reuse the cloud audio engine between sentences.

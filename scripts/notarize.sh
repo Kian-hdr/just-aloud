@@ -2,7 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${VERSION:-1.1.1}"
+. "$ROOT/scripts/version.sh"
+VERSION="${VERSION:-$JUST_ALOUD_RELEASE_VERSION}"
 PROFILE="${NOTARY_PROFILE:-}"
 APP="${APP_PATH:-$ROOT/build/Just Aloud.app}"
 ARCHIVE="${ARCHIVE_PATH:-$ROOT/artifacts/Just-Aloud-$VERSION.zip}"

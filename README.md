@@ -16,12 +16,12 @@
 </p>
 
 <p align="center">
-<a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.1/Just-Aloud-1.1.1.dmg"><img src="docs/assets/downloads/download_1.svg" width="240" height="48" alt="Download for macOS"></a>
+<a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.2/Just-Aloud-1.1.2.dmg"><img src="docs/assets/downloads/download_1.svg" width="240" height="48" alt="Download for macOS"></a>
 </p>
 
-<p align="center"><a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.1/Just-Aloud-1.1.1.dmg">DMG · v1.1.1 · Universal · macOS 13+</a></p>
+<p align="center"><a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.2/Just-Aloud-1.1.2.dmg">DMG · v1.1.2 · Universal · macOS 13+</a></p>
 
-<p align="center"><a href="#homebrew-installation">Install with Homebrew</a> · <a href="https://github.com/Kian-hdr/just-aloud/releases/tag/just-aloud-v1.1.1">Release notes</a></p>
+<p align="center"><a href="#homebrew-installation">Install with Homebrew</a> · <a href="https://github.com/Kian-hdr/just-aloud/releases/tag/just-aloud-v1.1.2">Release notes</a></p>
 
 Just Aloud reads selected text from your Mac’s menu bar. Use ElevenLabs, built-in
 macOS speech, optional Kokoro, or an adapter for a speech provider you choose.
@@ -145,7 +145,7 @@ no longer have main-menu controls. Unsupported model options are not sent.
 
 ### Direct download
 
-Download [Just-Aloud-1.1.1.dmg](https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.1/Just-Aloud-1.1.1.dmg),
+Download [Just-Aloud-1.1.2.dmg](https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.2/Just-Aloud-1.1.2.dmg),
 open the disk image, and drag **Just Aloud.app** onto **Applications**.
 Eject the disk image and open Just Aloud from Applications. No Homebrew or
 installation script is required. Releases use Developer ID signing and are notarized by Apple.

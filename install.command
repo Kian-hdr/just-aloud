@@ -605,7 +605,8 @@ if [ "$settings_result" = "Install" ]; then
         step "App compiled"
 
         # Info.plist
-        cat > "$APP_BUNDLE/Contents/Info.plist" << 'END_PLIST'
+        . "$SCRIPT_DIR/scripts/version.sh"
+        cat > "$APP_BUNDLE/Contents/Info.plist" << END_PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -617,9 +618,9 @@ if [ "$settings_result" = "Install" ]; then
     <key>CFBundleName</key>
     <string>Just Aloud</string>
     <key>CFBundleVersion</key>
-    <string>5</string>
+    <string>$JUST_ALOUD_RELEASE_BUILD</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.1</string>
+    <string>$JUST_ALOUD_RELEASE_VERSION</string>
     <key>NSHumanReadableCopyright</key>
     <string>© 2026 Kian Konrad. Just Aloud brand artwork reserved.</string>
     <key>LSMinimumSystemVersion</key>

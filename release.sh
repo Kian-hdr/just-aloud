@@ -4,7 +4,8 @@ set -euo pipefail
 # Local-only release pipeline. It never pushes, creates a GitHub
 # release, uploads an artifact, or modifies Apple Developer resources.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERSION="${1:-1.1.1}"
+. "$ROOT/scripts/version.sh"
+VERSION="${1:-$JUST_ALOUD_RELEASE_VERSION}"
 RC_BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/just-aloud-release.XXXXXXXX")
 APP="$RC_BUILD_DIR/Just Aloud.app"
 VERSION="$VERSION" "$ROOT/scripts/verify.sh"
