@@ -170,6 +170,32 @@ json_encode() {
     printf '"%s"' "$s"
 }
 
+# Mark audio safe to decode only after a complete successful audio response.
+# A single watcher process avoids spawning a header parser for every network tick.
+watch_stream_headers() {
+    /usr/bin/perl -MTime::HiRes=sleep -e '
+        my ($raw) = @ARGV;
+        while (1) {
+            my $headers = "";
+            if (open my $fh, "<", "$raw.headers") { local $/; $headers = <$fh>; close $fh; }
+            $headers =~ s/\r\n/\n/g;
+            my @blocks = $headers =~ /(^HTTP\/[^\n]+\n(?:[^\n]+\n)*\n)/mg;
+            if (@blocks) {
+                my $last = $blocks[-1];
+                if ($last =~ m{^HTTP/\S+ 200(?: |\n)} &&
+                    $last =~ m{^content-type:\s*(?:audio/[^\s;]+|application/octet-stream)(?:[;\s]|$)}im) {
+                    open my $ready, ">", "$raw.ready.tmp" or exit 1;
+                    print $ready "OK\n"; close $ready;
+                    rename "$raw.ready.tmp", "$raw.ready" or exit 1;
+                    exit 0;
+                }
+            }
+            exit 1 if -e "$raw.finished";
+            sleep 0.01;
+        }
+    ' "$1"
+}
+
 run_elevenlabs_tts() {
     _GENERATED_WITH_V3=false
     [ "$MODEL_ID" != "eleven_v3" ] || _GENERATED_WITH_V3=true
@@ -179,7 +205,15 @@ run_elevenlabs_tts() {
         return 1
     fi
 
-    TMP_FILE=$(mktemp "${TMPDIR:-/tmp/}just_aloud_tts_XXXXXXXXXX")
+    local streaming=false
+    if [ "${JUST_ALOUD_PCM_STREAM:-0}" = "1" ] &&
+       [ -d "${JUST_ALOUD_STREAM_DIR:-/nonexistent}" ] &&
+       declare -F elevenlabs_stream_started >/dev/null; then
+        streaming=true
+        TMP_FILE=$(mktemp "$JUST_ALOUD_STREAM_DIR/chunk.XXXXXXXXXX")
+    else
+        TMP_FILE=$(mktemp "${TMPDIR:-/tmp/}just_aloud_tts_XXXXXXXXXX")
+    fi
     [ -z "$TMP_FILE" ] || [ ! -f "$TMP_FILE" ] && return 1
 
     local code_file="${TMP_FILE}.code"
@@ -205,20 +239,34 @@ run_elevenlabs_tts() {
         [ "${JUST_ALOUD_OMIT_STYLE:-0}" != "1" ] || style_json=""
         [ "${JUST_ALOUD_OMIT_BOOST:-0}" != "1" ] || boost_json=""
     fi
+    local language_json="" context_json=""
+    case "${JUST_ALOUD_LANGUAGE:-}:$MODEL_ID" in
+        de:eleven_flash_v2_5|en:eleven_flash_v2_5|de:eleven_turbo_v2_5|en:eleven_turbo_v2_5|de:eleven_v3|en:eleven_v3)
+            language_json=",\"language_code\":\"${JUST_ALOUD_LANGUAGE}\"" ;;
+    esac
+    if [ -n "${JUST_ALOUD_PREVIOUS_TEXT:-}" ]; then
+        context_json=",\"previous_text\":$(json_encode "$JUST_ALOUD_PREVIOUS_TEXT")"
+    fi
     local pronunciation_json=""
     if [ -n "${PRONUNCIATION_DICTIONARY_LOCATORS:-}" ]; then
         pronunciation_json=",\"pronunciation_dictionary_locators\":${PRONUNCIATION_DICTIONARY_LOCATORS}"
     fi
-    curl -s -w "%{http_code}" \
+    local endpoint="https://api.elevenlabs.io/v1/text-to-speech/${VOICE_ID}/stream"
+    local stream_args=()
+    if $streaming; then
+        endpoint="${endpoint}?output_format=pcm_24000"
+        stream_args=(--no-buffer --suppress-connect-headers -D "${TMP_FILE}.headers")
+    fi
+    curl -s -w "%{http_code}" "${stream_args[@]}" \
         --max-time "${JUST_ALOUD_REQUEST_TIMEOUT:-30}" \
         -o "$TMP_FILE" \
         -X POST \
-        "https://api.elevenlabs.io/v1/text-to-speech/${VOICE_ID}/stream" \
+        "$endpoint" \
         -H "@$header_file" \
         -H "Content-Type: application/json" \
         -d "{
             \"text\": ${JSON_TEXT},
-            \"model_id\": \"${MODEL_ID}\"${pronunciation_json},
+            \"model_id\": \"${MODEL_ID}\"${pronunciation_json}${language_json}${context_json},
             \"voice_settings\": {
                 ${similarity_json}
                 ${style_json}
@@ -228,6 +276,12 @@ run_elevenlabs_tts() {
             }
         }" > "$code_file" &
     _CURL_PID=$!
+    if $streaming; then
+        watch_stream_headers "$TMP_FILE" &
+        _STREAM_WATCH_PID=$!
+        # Queue the growing file now, before waiting for synthesis to finish.
+        elevenlabs_stream_started
+    fi
     wait "$_CURL_PID" 2>/dev/null
     CURL_EXIT=$?
     rm -f "$header_file"
@@ -235,5 +289,31 @@ run_elevenlabs_tts() {
     _CURL_PID=""
     HTTP_CODE=$(cat "$code_file" 2>/dev/null)
     rm -f "$code_file"
+    if $streaming; then
+        local result=ERROR
+        if [ $CURL_EXIT -eq 0 ] && [ "$HTTP_CODE" = "200" ] && [ -s "$TMP_FILE" ]; then
+            local bytes
+            bytes=$(stat -f%z "$TMP_FILE")
+            [ $((bytes % 2)) -ne 0 ] || result=OK
+        fi
+        # Let the header watcher finish before publishing successful completion;
+        # a player must never see OK completion before the response was accepted.
+        touch "${TMP_FILE}.finished"
+        wait "$_STREAM_WATCH_PID" 2>/dev/null
+        local headers_ok=$?
+        _STREAM_WATCH_PID=""
+        [ "$headers_ok" -eq 0 ] || result=ERROR
+        # Archive a standard WAV after download, without delaying first playback.
+        # Publish terminal OK only after conversion also succeeds, so a failed
+        # archive cannot race a successful DONE acknowledgement.
+        if [ "$result" = OK ]; then
+            "$_AUDIO_TOOL" pcm-to-wav "$TMP_FILE" "${TMP_FILE}.wav" || result=ERROR
+        fi
+        printf '%s\n' "$result" > "${TMP_FILE}.done.tmp"
+        mv -f "${TMP_FILE}.done.tmp" "${TMP_FILE}.done"
+        [ "$result" = OK ] || return 1
+        TMP_FILE="${TMP_FILE}.wav"
+        return 0
+    fi
     [ $CURL_EXIT -eq 0 ] && [ "$HTTP_CODE" = "200" ] && [ -s "$TMP_FILE" ]
 }

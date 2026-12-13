@@ -125,10 +125,20 @@ TTS_SERVER_SCRIPT="$SCRIPT_DIR/just-aloud-tts-server.py"
 [ -f "$TTS_SERVER_SCRIPT" ] || TTS_SERVER_SCRIPT="$SCRIPT_DIR/tts_server.py"
 LOCAL_INSTALLER="$SCRIPT_DIR/just-aloud-install-local"
 [ -f "$LOCAL_INSTALLER" ] || LOCAL_INSTALLER="$SCRIPT_DIR/install-local.sh"
+# Text cleanup works without the optional local synthesis environment.
+NORMALIZE_PYTHON="$VENV_PYTHON"
+if [ ! -x "$NORMALIZE_PYTHON" ]; then
+    NORMALIZE_PYTHON=$(command -v python3 2>/dev/null || true)
+fi
+_LANGUAGE_TOOL="$SCRIPT_DIR/just-aloud-audio"
+[ -x "$_LANGUAGE_TOOL" ] || _LANGUAGE_TOOL="$HOME/.local/bin/just-aloud-audio"
+JUST_ALOUD_LANGUAGE=$(printf '%s' "$TEXT" | "$_LANGUAGE_TOOL" detect-language 2>/dev/null || true)
+case "$JUST_ALOUD_LANGUAGE" in en|de) ;; *) JUST_ALOUD_LANGUAGE="" ;; esac
+export JUST_ALOUD_LANGUAGE
 normalize_text() {
     local result
-    if [ -x "$VENV_PYTHON" ] && \
-       result=$(printf '%s' "$1" | "$VENV_PYTHON" "$NORMALIZE_SCRIPT" 2>/dev/null); then
+    if [ -x "$NORMALIZE_PYTHON" ] && \
+       result=$(printf '%s' "$1" | "$NORMALIZE_PYTHON" "$NORMALIZE_SCRIPT" 2>/dev/null); then
         printf '%s' "$result"
     else
         # Python unavailable -- bash-only fallback: rejoin hyphenated line-end splits
@@ -189,6 +199,9 @@ _PREV_TMP_FILE=""
 _PREV_TMP_DIR=""
 _AUDIO_PLAYER_PID=""
 _AUDIO_PLAYING=false
+_STREAM_WATCH_PID=""
+_STREAM_SESSION_DIR=""
+_USE_PCM_STREAM=false
 _RECORDING_DIR=""
 _RECORDING_COUNT=0
 _RECORDING_FAILED=false
@@ -220,6 +233,7 @@ cleanup() {
     set +e  # bash 3.2: trap failures override exit code under set -e
     # Kill all child processes (afplay, curl, python subprocesses)
     [ -n "$_CURL_PID" ] && kill "$_CURL_PID" 2>/dev/null
+    [ -z "$_STREAM_WATCH_PID" ] || { pkill -P "$_STREAM_WATCH_PID" 2>/dev/null; kill "$_STREAM_WATCH_PID" 2>/dev/null; }
     # Daemon request/direct fallback runs in a subshell — kill its children
     # (python3) first, then the subshell itself.
     [ -n "$_DAEMON_PID" ] && { pkill -P "$_DAEMON_PID" 2>/dev/null; kill "$_DAEMON_PID" 2>/dev/null; }
@@ -232,6 +246,7 @@ cleanup() {
     rm -f "$TMP_FILE" "$_PREV_TMP_FILE" "${TMP_FILE}.code"
     [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"
     [ -n "$_PREV_TMP_DIR" ] && rm -rf "$_PREV_TMP_DIR"
+    [ -z "$_STREAM_SESSION_DIR" ] || rm -rf "$_STREAM_SESSION_DIR"
     # A failed/cancelled request cannot replace the previous complete recording.
     if [ -n "$_RECORDING_DIR" ] && [ ! -f "$_RECORDING_DIR/complete" ]; then
         rm -rf "$_RECORDING_DIR"
@@ -279,11 +294,11 @@ split_sentences() {
     # Capture transactionally: a crashing Python process may already have
     # printed records. Discard those before emitting the native fallback.
     if [ -x "$VENV_PYTHON" ] && records=$(printf '%s' "$1" | "$VENV_PYTHON" -c "
-import base64, re, sys
+import base64, os, re, sys
 text = sys.stdin.read()
 try:
     import pysbd
-    seg = pysbd.Segmenter(language='en', clean=False)
+    seg = pysbd.Segmenter(language=os.environ.get('JUST_ALOUD_LANGUAGE') or 'en', clean=False)
     parts = seg.segment(text)
 except ImportError:
     # Protect common abbreviations: replace their period with a placeholder
@@ -298,11 +313,13 @@ for p in parts:
     if not p:
         continue
     idx = text.find(p, pos)
-    if idx == -1:
-        idx = pos
+    if idx == -1 or text[pos:idx].strip():
+        raise ValueError('sentence segmentation omitted source text')
     encoded = base64.b64encode(p.encode('utf-8')).decode('ascii')
     print(f'{idx}\t{len(p)}\t{encoded}')
     pos = idx + len(p)
+if text[pos:].strip():
+    raise ValueError('sentence segmentation omitted final text')
 " 2>/dev/null) && [ -n "$records" ]; then
         printf '%s\n' "$records"
     else
@@ -328,6 +345,42 @@ for p in parts:
             }
         '
     fi
+}
+
+# Bound the first cloud request without changing sentence segmentation or wording.
+# Only a long opening sentence is split, at a natural clause/word boundary.
+# The optional fourth field marks a continuation, which must not add a sentence
+# pause. Keep short sentences and unbreakable tokens intact for natural delivery.
+cloud_startup_records() {
+    /usr/bin/perl -MEncode=decode,encode -MMIME::Base64=decode_base64,encode_base64 -ne '
+        if ($. != 1) { print; next; }
+        chomp;
+        my ($offset, $length, $encoded) = split /\t/, $_, 3;
+        my $text = decode("UTF-8", decode_base64($encoded));
+        my $cut = 0;
+        if (length($text) > 180) {
+            my $prefix = substr($text, 0, 140);
+            # Prefer a clause ending, retaining its exact following whitespace.
+            while ($prefix =~ /[,;:\x{2013}\x{2014}\x{3001}\x{ff0c}\x{ff1b}\x{ff1a}]\s+/g) {
+                $cut = pos($prefix) if pos($prefix) >= 60;
+            }
+            if (!$cut) {
+                while ($prefix =~ /\s+/g) {
+                    $cut = pos($prefix) if pos($prefix) >= 80;
+                }
+            }
+            # Do not split inside a whitespace run cut off by the preview.
+            $cut++ while $cut && $cut < length($text) && substr($text, $cut, 1) =~ /\s/;
+        }
+        if ($cut && $cut < length($text)) {
+            my $first = substr($text, 0, $cut);
+            my $rest = substr($text, $cut);
+            print $offset, "\t", length($first), "\t", encode_base64(encode("UTF-8", $first), ""), "\n";
+            print $offset + $cut, "\t", length($rest), "\t", encode_base64(encode("UTF-8", $rest), ""), "\t1\n";
+        } else {
+            print $_, "\n";
+        }
+    '
 }
 
 decode_sentence() {
@@ -360,6 +413,13 @@ source "$SCRIPT_DIR/speech-backend.sh"
 # ── Play audio helper ──────────────────────────────────────────
 # Starts playback in the background. Call wait_audio before the next play_audio.
 # This overlap lets the next sentence generate while the current one plays.
+playback_failed() {
+    _RECORDING_GENERATION_OK=false
+    printf '%s\n' 'Just Aloud: audio playback failed; speech stopped before completion.' >&2
+    osascript -e 'display dialog "Audio playback failed. Speech stopped before all text was played. Please try again." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
+    exit 1
+}
+
 play_audio() {
     local _playback_rate="$PLAYBACK_SPEED"
     if $_GENERATED_WITH_V3; then
@@ -371,7 +431,9 @@ play_audio() {
     if [ -n "$_AUDIO_PLAYER_PID" ]; then
         # Fast path: queue player (near-zero inter-sentence gap + configurable pause)
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$TMP_FILE" "$_epoch" "${1:-0}" "${2:-0}" "$STATUS_FILE" "${3:-0}" "$_playback_rate" >&7
-        read -r _duration <&8   # blocks ~1ms (duration line)
+        if ! read -r _duration <&8 || ! [[ "$_duration" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+            playback_failed
+        fi
         _AUDIO_PLAYING=true
     else
         # Fallback: afplay (when just-aloud-audio is unavailable)
@@ -389,13 +451,38 @@ play_audio() {
     fi
 }
 
+# Called by the shared backend immediately after the HTTP request starts.
+# Keep generation overlapping the preceding sentence, then hand the growing PCM
+# file to the same controllable player rather than waiting for download completion.
+elevenlabs_stream_started() {
+    wait_audio
+    [ -z "$_PREV_TMP_FILE" ] || rm -f "$_PREV_TMP_FILE"
+    if $_FIRST; then _THIS_PAUSE=0; else _THIS_PAUSE=$_PAUSE_MS; fi
+    _STREAM_RATE="$PLAYBACK_SPEED"
+    if $_GENERATED_WITH_V3; then
+        _STREAM_RATE=$(/usr/bin/perl -e 'printf "%.6f", $ARGV[0] * $ARGV[1]' "$SPEED" "$PLAYBACK_SPEED")
+    fi
+    local epoch
+    epoch=$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.3f", time')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\tpcm-stream\n' \
+        "$TMP_FILE" "$epoch" "$_OFFSET" "$_SENT_LEN" "$STATUS_FILE" "$_THIS_PAUSE" "$_STREAM_RATE" >&7
+    if ! read -r _duration <&8 || ! [[ "$_duration" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+        playback_failed
+    fi
+    _AUDIO_PLAYING=true
+    _FIRST=false
+    _trace "stream_queued"
+}
+
 wait_audio() {
     if [ -n "$_AUDIO_PLAYER_PID" ]; then
         $_AUDIO_PLAYING || return 0
-        read -r _done_signal <&8   # blocks until "DONE"
+        if ! read -r _done_signal <&8 || [ "$_done_signal" != "DONE" ]; then
+            playback_failed
+        fi
         _AUDIO_PLAYING=false
     elif [ -n "$PLAY_PID" ]; then
-        wait "$PLAY_PID" 2>/dev/null || true
+        wait "$PLAY_PID" 2>/dev/null || playback_failed
         PLAY_PID=""
     fi
 }
@@ -433,6 +520,17 @@ if [ -x "$_AUDIO_TOOL" ] && [ -z "$JUST_ALOUD_NO_QUEUE_PLAYER" ]; then
     rm -f "$_AUDIO_IN" "$_AUDIO_OUT"  # safe: open FDs keep pipes alive after unlink
 fi
 
+# Negotiate capability so older/standalone players retain the buffered path.
+# The connector is unaffected: only interactive playback enables this hook.
+if [ -n "$_AUDIO_PLAYER_PID" ] && [ "${JUST_ALOUD_DISABLE_STREAMING:-0}" != "1" ] &&
+   [ "$("$_AUDIO_TOOL" supports-pcm-stream 2>/dev/null)" = "pcm-stream-v1" ]; then
+    _STREAM_SESSION_DIR=$(mktemp -d "${TMPDIR:-/tmp/}just-aloud-stream.XXXXXXXXXX") || playback_failed
+    chmod 700 "$_STREAM_SESSION_DIR"
+    JUST_ALOUD_STREAM_DIR="$_STREAM_SESSION_DIR"
+    JUST_ALOUD_PCM_STREAM=1
+    _USE_PCM_STREAM=true
+fi
+
 # The configured milliseconds represent real elapsed silence. Do not scale them
 # by speech speed: a 1000 ms selection must remain one second at every speed.
 _PAUSE_MS=$SENTENCE_PAUSE
@@ -443,6 +541,7 @@ if [ "$TTS_BACKEND" = "local" ]; then
     # so there is no audible gap between sentences.
     _SAVED_TEXT="$TEXT"
     _FIRST=true
+    JUST_ALOUD_PREVIOUS_TEXT=""
     while IFS=$'\t' read -r _OFFSET _SENT_LEN _ENCODED_SENTENCE; do
         decode_sentence "$_ENCODED_SENTENCE" || sentence_decode_failed
         [ -z "$_SENTENCE" ] && continue
@@ -473,14 +572,22 @@ if [ "$TTS_BACKEND" = "local" ]; then
             _trace "play_launched"
         fi
     done <<< "$_SENTENCES"
-    complete_recording
     wait_audio
+    complete_recording
     TEXT="$_SAVED_TEXT"
 else
     # ── ElevenLabs (cloud API) ───────────────────────────────────
     # Pipeline: generate next sentence while the current one plays.
+    # Download a short opening phrase first instead of buffering a long opening
+    # sentence. Resolve transactionally so a filter failure cannot omit text.
+    if $_USE_PCM_STREAM; then
+        _CLOUD_SENTENCES="$_SENTENCES"
+    else
+        _CLOUD_SENTENCES=$(printf '%s\n' "$_SENTENCES" | cloud_startup_records) || sentence_decode_failed
+    fi
     _FIRST=true
-    while IFS=$'\t' read -r _OFFSET _SENT_LEN _ENCODED_SENTENCE; do
+    JUST_ALOUD_PREVIOUS_TEXT=""
+    while IFS=$'\t' read -r _OFFSET _SENT_LEN _ENCODED_SENTENCE _CONTINUATION; do
         decode_sentence "$_ENCODED_SENTENCE" || sentence_decode_failed
         [ -z "$_SENTENCE" ] && continue
         _trace "gen_start"
@@ -488,20 +595,28 @@ else
             _RECORDING_GENERATION_OK=false
             break  # report first- and later-chunk failures below
         fi
+        JUST_ALOUD_PREVIOUS_TEXT="$_SENTENCE"
         _trace "gen_done"
+        if $_USE_PCM_STREAM; then
+            # The player already owns this sentence; only archive its completed
+            # audio here. Export never makes a second provider request.
+            archive_audio "$_THIS_PAUSE" "$_STREAM_RATE"
+            _PREV_TMP_FILE="$TMP_FILE"
+            continue
+        fi
         _trace "wait_start"
         wait_audio
         _trace "wait_done"
         [ -n "$_PREV_TMP_FILE" ] && rm -f "$_PREV_TMP_FILE"
-        if $_FIRST; then _THIS_PAUSE=0; else _THIS_PAUSE=$_PAUSE_MS; fi
+        if $_FIRST || [ "$_CONTINUATION" = "1" ]; then _THIS_PAUSE=0; else _THIS_PAUSE=$_PAUSE_MS; fi
         _FIRST=false
         _PREV_TMP_FILE="$TMP_FILE"
         _trace "play_start"
         play_audio "$_OFFSET" "$_SENT_LEN" "$_THIS_PAUSE"
         _trace "play_launched"
-    done <<< "$_SENTENCES"
-    complete_recording
+    done <<< "$_CLOUD_SENTENCES"
     wait_audio
+    complete_recording
 
     if ! $_RECORDING_GENERATION_OK && ! $_FIRST; then
         # Do not replay the whole text via fallback after partial playback.

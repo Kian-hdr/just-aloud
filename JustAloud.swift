@@ -5,10 +5,27 @@ import CoreAudio
 import Darwin
 import Security
 import ServiceManagement
+import MediaPlayer
 
 // Explicit offline UI inspection mode. Normal launches are unaffected. Release
 // screenshots use an isolated config/defaults suite and never real credentials.
 private let offlinePreview = ProcessInfo.processInfo.environment["JUST_ALOUD_OFFLINE_PREVIEW"] == "1"
+
+// Temporary opt-in input diagnostics: never record selected text or credentials.
+private let inputDiagnostics = CommandLine.arguments.contains("--diagnose-input")
+private func inputDiagnostic(_ message: String) {
+    guard inputDiagnostics else { return }
+    let path = (NSTemporaryDirectory() as NSString).appendingPathComponent("just-aloud-input-diagnostic.log")
+    let line = "\(Date()) \(message)\n"
+    if !FileManager.default.fileExists(atPath: path) {
+        FileManager.default.createFile(atPath: path, contents: nil,
+                                      attributes: [.posixPermissions: 0o600])
+    }
+    guard let file = FileHandle(forWritingAtPath: path) else { return }
+    defer { try? file.close() }
+    _ = try? file.seekToEnd()
+    try? file.write(contentsOf: Data(line.utf8))
+}
 
 // MARK: - Config paths
 
@@ -124,7 +141,7 @@ struct Config {
             case "PLAYBACK_SPEED":       c.playbackSpeed      = Double(value) ?? c.playbackSpeed
             case "LOCAL_VOICE":          c.localVoice         = value
             case "LOCAL_SPEED":          c.localSpeed         = Double(value) ?? c.localSpeed
-            case "SENTENCE_PAUSE":       c.sentencePause      = Int(value) ?? c.sentencePause
+            case "SENTENCE_PAUSE":       c.sentencePause      = min(max(Int(value) ?? c.sentencePause, 0), sentencePauseMaximum)
             default: break
             }
         }
@@ -215,7 +232,8 @@ private let localSpeedSteps: [(label: String, value: Double)] = [
     ("0.5×", 0.5), ("0.75×", 0.75), ("1×", 1.0), ("1.25×", 1.25), ("1.5×", 1.5), ("2×", 2.0),
 ]
 
-private let sentencePauseSliderStep = 50.0
+private let sentencePauseMaximum = 1_000
+private let sentencePauseSliderStep = 10.0
 
 private let stabilitySteps: [(label: String, value: Double)] = [
     ("0.0 — expressive", 0.0), ("0.25", 0.25), ("0.5 — default", 0.5),
@@ -288,13 +306,80 @@ private var globalTap: CFMachPort?
 // Weak ref so the C callback can update the menu bar icon.
 private weak var appDelegateRef: AppDelegate?
 
+// Observe without consuming Shift, so typing and selection retain native behavior.
+private enum RightShiftAction: Equatable { case start, togglePlayback, beginHold, endHold }
+private struct RightShiftTap {
+    private var pressedAt: TimeInterval?
+    private var firstTapAt: TimeInterval?
+    private var holding = false
+    private let holdLimit: TimeInterval = 0.5
+    var holdDeadline: TimeInterval? { holding ? nil : pressedAt.map { $0 + holdLimit } }
+    private let tapLimit: TimeInterval = 0.35
+    private let doubleTapLimit: TimeInterval = 0.4
+
+    @discardableResult mutating func reset() -> RightShiftAction? {
+        let action: RightShiftAction? = holding ? .endHold : nil
+        pressedAt = nil; firstTapAt = nil; holding = false
+        return action
+    }
+    mutating func beginHold(time: TimeInterval) -> Bool {
+        guard !holding, let deadline = holdDeadline, time >= deadline else { return false }
+        holding = true; firstTapAt = nil
+        return true
+    }
+
+    mutating func update(type: CGEventType, code: Int64, flags: CGEventFlags,
+                         time: TimeInterval, active: Bool) -> RightShiftAction? {
+        if active { firstTapAt = nil }
+        let modifiers = flags.intersection([.maskAlternate, .maskShift, .maskControl, .maskCommand, .maskSecondaryFn])
+        if [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel].contains(type) {
+            return reset()
+        }
+        guard type == .flagsChanged else { return nil }
+        guard code == 60 else { return reset() }
+        // NX_DEVICERSHIFTKEYMASK distinguishes right-down from a release with
+        // Left Shift still held. Aggregate maskShift alone cannot do that.
+        if flags.rawValue & 0x4 != 0 && flags.rawValue & 0x2 == 0 && modifiers == [.maskShift] {
+            if pressedAt == nil { pressedAt = time }
+            return nil
+        }
+        if holding { return reset() }
+        guard modifiers.isEmpty, let down = pressedAt,
+              time >= down, time - down <= tapLimit else { reset(); return nil }
+        pressedAt = nil
+        if active { return .togglePlayback }
+        if let first = firstTapAt, time >= first, time - first <= doubleTapLimit {
+            firstTapAt = nil
+            return .start
+        }
+        firstTapAt = time
+        return nil
+    }
+}
+private var rightShiftTap = RightShiftTap()
+private let justAloudCopyEventTag: Int64 = 0x4A41434F5059
+
 private let hotkeyCallback: CGEventTapCallBack = { _, type, event, _ in
     // If the tap was disabled (e.g. callback was too slow), re-enable it.
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let action = rightShiftTap.reset() { appDelegateRef?.handleRightShift(action) }
+        appDelegateRef?.scheduleRightShiftHold()
         if let tap = globalTap { CGEvent.tapEnable(tap: tap, enable: true) }
         return Unmanaged.passRetained(event)
     }
 
+    if event.getIntegerValueField(.eventSourceUserData) == justAloudCopyEventTag { return Unmanaged.passRetained(event) }
+    if type == .leftMouseDown && event.getIntegerValueField(.mouseEventClickState) >= 2 {
+        appDelegateRef?.invalidateSelectionSession()
+    }
+    if let action = rightShiftTap.update(type: type,
+        code: event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags,
+        time: Double(event.timestamp) / 1_000_000_000,
+        active: appDelegateRef?.hasShiftPlaybackSession ?? false) {
+        // The tap is installed on the main run loop, as are playback controls.
+        appDelegateRef?.handleRightShift(action)
+    }
+    appDelegateRef?.scheduleRightShiftHold()
     guard type == .keyDown else { return Unmanaged.passRetained(event) }
 
     let code  = event.getIntegerValueField(.keyboardEventKeycode)
@@ -304,8 +389,8 @@ private let hotkeyCallback: CGEventTapCallBack = { _, type, event, _ in
         return Unmanaged.passRetained(event)
     }
 
-    // Fire on a background thread — never block the event tap.
-    DispatchQueue.global(qos: .userInitiated).async {
+    // Queue AppKit work on the main thread without blocking the event tap.
+    DispatchQueue.main.async {
         appDelegateRef?.handleHotkey()
     }
     return nil  // consume the keystroke
@@ -714,8 +799,8 @@ private struct JustAloudSettingsView: View {
                     }
                 }
                 SettingsValueSlider(title: "Sentence pause", detail: "Silence between sentences, independent of speaking speed.",
-                    value: presentation.binding(\.sentencePause, action: "pause"), range: 0...5000,
-                    step: 50, display: String(format: "%.0f ms", presentation.values.sentencePause))
+                    value: presentation.binding(\.sentencePause, action: "pause"), range: 0...Double(sentencePauseMaximum),
+                    step: sentencePauseSliderStep, display: String(format: "%.0f ms", presentation.values.sentencePause))
             }
             Section {
                 LabeledContent("ElevenLabs API key") {
@@ -838,6 +923,7 @@ private struct JustAloudSettingsView: View {
         appDelegateRef = self
         installStandardEditMenu()
         installHotkey()
+        installMediaCommands()
         if !AXIsProcessTrusted() { startAccessibilityPolling() }
         refreshVoiceNames(force: true)
         rebuildMenu()
@@ -930,6 +1016,7 @@ private struct JustAloudSettingsView: View {
         if let exportProcess, exportProcess.isRunning { exportProcess.terminate() }
         accessTimer?.invalidate()
         playbackMonitorTimer?.invalidate()
+        clearNowPlaying()
         killCurrentProcess()
         stopTTSDaemon()
         terminateExternalSpeech()
@@ -988,6 +1075,7 @@ private struct JustAloudSettingsView: View {
     private func refreshPlaybackIndicator() {
         let speechActive = isSpeechActive
         observeSpeechActivityForCredits(speechActive)
+        defer { updateNowPlaying(active: speechActive) }
         guard speechActive,
               let rawState = try? String(contentsOfFile: playbackStatePath, encoding: .utf8) else {
             isPlaybackPaused = false
@@ -1035,36 +1123,199 @@ private struct JustAloudSettingsView: View {
 
     // MARK: - Hotkey
 
-    func handleHotkey() {
+    private var selectionRefreshPending = false
+    private var shortcutStartPending = false
+    private var shortcutStartGeneration = 0
+    private var shiftHoldTimer: Timer?
+    private var shiftHoldActive = false
+    private var shiftHoldOwnsSession = false
+    private var shiftHeldSessionIdentity: String?
+    private var speechSessionIdentity: String {
+        speakLock.lock()
+        let managed = isSpeakingFlag
+        let generation = speakGeneration
+        speakLock.unlock()
+        if managed { return "managed:\(generation)" }
+        return "external:\(generation):" + ((try? String(contentsOfFile: speechPIDPath, encoding: .utf8)) ?? "")
+    }
+    fileprivate func scheduleRightShiftHold() {
+        shiftHoldTimer?.invalidate(); shiftHoldTimer = nil
+        guard let deadline = rightShiftTap.holdDeadline else { return }
+        let timer = Timer(timeInterval: max(0.001, deadline - ProcessInfo.processInfo.systemUptime), repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.shiftHoldTimer = nil
+            if rightShiftTap.beginHold(time: ProcessInfo.processInfo.systemUptime) {
+                self.handleRightShift(.beginHold)
+            }
+        }
+        shiftHoldTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+    fileprivate func invalidateSelectionSession() {
+        selectionRefreshPending = true
+        shortcutStartGeneration += 1
+        shortcutStartPending = false
+    }
+    fileprivate var hasShiftPlaybackSession: Bool {
+        shortcutStartPending || (!selectionRefreshPending && isSpeechActive)
+    }
+
+    fileprivate func handleRightShift(_ action: RightShiftAction) {
         guard !offlinePreview else { return }
+        switch action {
+        case .start:
+            guard !hasShiftPlaybackSession else { return }
+            handleHotkey(replaceSelection: selectionRefreshPending)
+        case .togglePlayback:
+            // Only Just Aloud's private audio helper; never send a system media key.
+            guard !shortcutStartPending else { return }
+            _ = handleMediaCommand("toggle")
+        case .beginHold:
+            guard !shortcutStartPending, !shiftHoldActive else { return }
+            shiftHoldActive = true
+            shiftHoldOwnsSession = selectionRefreshPending || !isSpeechActive
+            if shiftHoldOwnsSession {
+                handleHotkey(whileShiftHeld: true, replaceSelection: selectionRefreshPending)
+            } else {
+                shiftHeldSessionIdentity = speechSessionIdentity
+                _ = handleMediaCommand("play")
+            }
+        case .endHold:
+            guard shiftHoldActive else { return }
+            shiftHoldActive = false
+            let owns = shiftHoldOwnsSession
+            shiftHoldOwnsSession = false
+            let identity = shiftHeldSessionIdentity
+            shiftHeldSessionIdentity = nil
+            if owns && shortcutStartPending {
+                shortcutStartGeneration += 1
+                shortcutStartPending = false
+            }
+            guard let identity, isSpeechActive, identity == speechSessionIdentity else { return }
+            if owns { stopSpeaking(includeExternal: false) } else { _ = handleMediaCommand("pause") }
+        }
+    }
+
+    // Poll only while a shortcut is pending. Most apps publish copied text well
+    // before the old fixed 200 ms delay; allow slower apps up to 600 ms.
+    private func waitForCopiedText(since changeCount: Int, request: Int,
+                                   deadline: TimeInterval, pasteboard: NSPasteboard = .general,
+                                   completion: @escaping (String?) -> Void) {
+        guard shortcutStartGeneration == request else { return }
+        let textReady = pasteboard.changeCount != changeCount &&
+            pasteboard.canReadObject(forClasses: [NSString.self], options: nil)
+        if textReady {
+            let text = pasteboard.string(forType: .string)
+            completion(text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 })
+            return
+        }
+        if ProcessInfo.processInfo.systemUptime >= deadline {
+            completion(nil)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+            self?.waitForCopiedText(since: changeCount, request: request, deadline: deadline,
+                                    pasteboard: pasteboard, completion: completion)
+        }
+    }
+
+    private func waitForStoppedSpeech(request: Int, deadline: TimeInterval,
+                                       completion: @escaping () -> Void) {
+        guard shortcutStartGeneration == request else { return }
+        if !isSpeechActive || ProcessInfo.processInfo.systemUptime >= deadline {
+            completion()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+            self?.waitForStoppedSpeech(request: request, deadline: deadline, completion: completion)
+        }
+    }
+
+    func handleHotkey(whileShiftHeld: Bool = false, replaceSelection: Bool = false) {
+        inputDiagnostic("read shortcut fired")
+        guard !offlinePreview, !shortcutStartPending else { return }
         speakLock.lock()
         let speaking = isSpeakingFlag
         speakLock.unlock()
 
-        if speaking {
+        if speaking && !replaceSelection {
             stopSpeaking()
         } else {
+            if replaceSelection {
+                stopSpeaking(includeExternal: true)
+                if whileShiftHeld {
+                    shiftHoldActive = true
+                    shiftHoldOwnsSession = true
+                }
+            }
+            selectionRefreshPending = false
+            shortcutStartPending = true
+            shortcutStartGeneration += 1
+            let request = shortcutStartGeneration
+            let originalSession = speechSessionIdentity
+            let originalGeneration = speakGeneration
+            #if TESTING
+            let copyPasteboard = shortcutTestPasteboard ?? NSPasteboard.general
+            #else
+            let copyPasteboard = NSPasteboard.general
+            #endif
+            let copiedTextChangeCount = copyPasteboard.changeCount
+            let copyDeadline = ProcessInfo.processInfo.systemUptime + 0.6
             // Simulate ⌘C directly via CGEvent so the settings app's own
             // Accessibility grant is used.
             let src = CGEventSource(stateID: .hidSystemState)
             let cDown = CGEvent(keyboardEventSource: src, virtualKey: 8, keyDown: true)
+            cDown?.setIntegerValueField(.eventSourceUserData, value: justAloudCopyEventTag)
             cDown?.flags = .maskCommand
             let cUp   = CGEvent(keyboardEventSource: src, virtualKey: 8, keyDown: false)
+            cUp?.setIntegerValueField(.eventSourceUserData, value: justAloudCopyEventTag)
             cUp?.flags = .maskCommand
+            #if TESTING
+            if speechUIProbe == nil {
+                cDown?.post(tap: .cgAnnotatedSessionEventTap)
+                cUp?.post(tap: .cgAnnotatedSessionEventTap)
+            }
+            #else
             cDown?.post(tap: .cgAnnotatedSessionEventTap)
             cUp?.post(tap: .cgAnnotatedSessionEventTap)
-            // Wait for the clipboard to be updated before speak.sh reads it.
-            Thread.sleep(forTimeInterval: 0.2)
-
-            runSpeak()
+            #endif
+            #if TESTING
+            shortcutCopyProbe?()
+            #endif
+            // Capture fresh text once; never fall back to an older clipboard value.
+            waitForCopiedText(since: copiedTextChangeCount, request: request,
+                              deadline: copyDeadline, pasteboard: copyPasteboard) { [weak self] copiedText in
+                guard let self, self.shortcutStartGeneration == request else { return }
+                guard let copiedText else { self.shortcutStartPending = false; return }
+                let launch = {
+                    // Keep guards through shutdown and the nested mute dialog.
+                    defer { if self.shortcutStartGeneration == request { self.shortcutStartPending = false } }
+                    let launched = self.runSpeak(withText: copiedText, startGuard: {
+                        self.shortcutStartGeneration == request &&
+                            (!replaceSelection || (!self.isSpeechActive && self.speakGeneration == originalGeneration)) &&
+                            (!whileShiftHeld || (self.shiftHoldActive && !self.isSpeechActive &&
+                                (replaceSelection || self.speechSessionIdentity == originalSession)))
+                    })
+                    if launched && whileShiftHeld && self.shortcutStartGeneration == request && self.shiftHoldActive && self.isSpeechActive {
+                        self.shiftHeldSessionIdentity = self.speechSessionIdentity
+                    }
+                }
+                if replaceSelection {
+                    // The old shell may need a moment to remove its PID file.
+                    self.waitForStoppedSpeech(request: request,
+                        deadline: ProcessInfo.processInfo.systemUptime + 1, completion: launch)
+                } else { launch() }
+            }
         }
     }
 
     private func installHotkey() {
+        inputDiagnostic("Accessibility trusted=\(AXIsProcessTrusted())")
         guard AXIsProcessTrusted() else { return }
         guard globalTap == nil else { return }  // already installed
 
-        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+        let mask = [CGEventType.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+            .reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         let tap  = CGEvent.tapCreate(
             tap:              .cgSessionEventTap,
             place:            .headInsertEventTap,
@@ -1072,7 +1323,8 @@ private struct JustAloudSettingsView: View {
             eventsOfInterest: mask,
             callback:         hotkeyCallback,
             userInfo:         nil)
-        guard let tap = tap else { return }
+        guard let tap = tap else { inputDiagnostic("event tap creation failed"); return }
+        inputDiagnostic("event tap installed")
 
         globalTap = tap
         let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
@@ -1145,7 +1397,24 @@ private struct JustAloudSettingsView: View {
 
     // MARK: - Speak process management
 
-    func runSpeak(withText text: String? = nil) {
+    #if TESTING
+    private var speechUIProbe: (() -> Void)?
+    private var shortcutCopyProbe: (() -> Void)?
+    private var shortcutTestPasteboard: NSPasteboard?
+    #endif
+
+    @discardableResult func runSpeak(withText text: String? = nil, startGuard: (() -> Bool)? = nil) -> Bool {
+        // The mute warning and playback UI are AppKit operations. Preserve this
+        // boundary for every caller, including future background shortcuts.
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.runSpeak(withText: text, startGuard: startGuard) }
+            return false
+        }
+        guard startGuard?() ?? true else { return false }
+        #if TESTING
+        if let speechUIProbe { speechUIProbe(); return true }
+        #endif
+        inputDiagnostic("speech launch requested")
         // In-process mute check via CoreAudio (microseconds, no fork).
         if isOutputMuted() {
             let alert = NSAlert()
@@ -1156,10 +1425,11 @@ private struct JustAloudSettingsView: View {
             if alert.runModal() == .alertFirstButtonReturn {
                 unmuteOutput()
             } else {
-                return
+                return false
             }
         }
 
+        guard startGuard?() ?? true else { return false }
         speakLock.lock()
         speakGeneration += 1
         let gen = speakGeneration
@@ -1173,21 +1443,34 @@ private struct JustAloudSettingsView: View {
             task.environment  = ProcessInfo.processInfo.environment.merging(
                 ["JUST_ALOUD_MUTE_CHECKED": "1"]) { _, new in new }
 
+            // A file-backed snapshot cannot block on pipe capacity before the
+            // child starts, even for an entire selected document. Unlink after
+            // opening so private text leaves no named temporary artifact.
+            var textInput: FileHandle?
             if let text = text {
-                let pipe = Pipe()
-                pipe.fileHandleForWriting.write(text.data(using: .utf8) ?? Data())
-                pipe.fileHandleForWriting.closeFile()
-                task.standardInput = pipe
+                let path = (playbackRuntimeDir as NSString).appendingPathComponent("selection-" + UUID().uuidString)
+                guard FileManager.default.createFile(atPath: path, contents: text.data(using: .utf8),
+                    attributes: [.posixPermissions: 0o600]) else {
+                    DispatchQueue.main.async { if self.speakGeneration == gen { self.stopSpeaking() } }
+                    return
+                }
+                textInput = FileHandle(forReadingAtPath: path)
+                try? FileManager.default.removeItem(atPath: path)
+                guard let textInput else {
+                    DispatchQueue.main.async { if self.speakGeneration == gen { self.stopSpeaking() } }
+                    return
+                }
+                task.standardInput = textInput
             } else {
                 task.standardInput = FileHandle.nullDevice
             }
+            defer { try? textInput?.close() }
 
+            // Serialize launch with cancellation so a released hold cannot launch late.
             speakLock.lock()
+            guard speakGeneration == gen else { speakLock.unlock(); return }
             currentSpeakProcess = task
-            speakLock.unlock()
-
-            do { try task.run() } catch {
-                speakLock.lock()
+            do { try task.run(); speakLock.unlock() } catch {
                 currentSpeakProcess = nil
                 if speakGeneration == gen { isSpeakingFlag = false }
                 speakLock.unlock()
@@ -1201,9 +1484,10 @@ private struct JustAloudSettingsView: View {
             }
 
             task.waitUntilExit()
+            inputDiagnostic("speech process exit=\(task.terminationStatus)")
 
             speakLock.lock()
-            currentSpeakProcess = nil
+            if currentSpeakProcess === task { currentSpeakProcess = nil }
             let currentGen = speakGeneration
             if currentGen == gen { isSpeakingFlag = false }
             speakLock.unlock()
@@ -1213,6 +1497,7 @@ private struct JustAloudSettingsView: View {
                 self.fetchCredits(afterGeneration: true)
             }
         }
+        return true
     }
 
     func killCurrentProcess() {
@@ -1297,14 +1582,26 @@ private struct JustAloudSettingsView: View {
         }
     }
 
-    private func stopSpeaking() {
-        try? FileManager.default.removeItem(atPath: audioControlPath)
+    private func stopSpeaking(includeExternal: Bool = true) {
+        shortcutStartGeneration += 1
+        shortcutStartPending = false
+        shiftHoldActive = false
+        shiftHoldOwnsSession = false
+        shiftHeldSessionIdentity = nil
+        if includeExternal { try? FileManager.default.removeItem(atPath: audioControlPath) }
         killCurrentProcess()
-        terminateExternalSpeech()
+        if includeExternal { terminateExternalSpeech() }
         speakLock.lock()
         isSpeakingFlag = false
         speakLock.unlock()
-        DispatchQueue.main.async { self.setSpeaking(false) }
+        DispatchQueue.main.async {
+            if includeExternal {
+                self.setSpeaking(false)
+                self.updateNowPlaying(active: false)
+            } else {
+                self.refreshPlaybackIndicator()
+            }
+        }
     }
 
     private func sendAudioControl(_ command: String) {
@@ -1312,11 +1609,304 @@ private struct JustAloudSettingsView: View {
             toFile: audioControlPath, atomically: true, encoding: .utf8)
     }
 
+    // Native remote commands work while another app is foreground, including
+    // the keyboard play/pause key. Publish metadata only for an active request.
+    private var mediaCommandTargets: [(MPRemoteCommand, Any)] = []
+    private var nowPlayingMode: String?
+
+    private func installMediaCommands() {
+        guard mediaCommandTargets.isEmpty else { return }
+        let center = MPRemoteCommandCenter.shared()
+        for (command, action) in [(center.togglePlayPauseCommand, "toggle"),
+                                   (center.pauseCommand, "pause"),
+                                   (center.playCommand, "play"),
+                                   (center.stopCommand, "stop")] {
+            command.isEnabled = true
+            let target = command.addTarget { [weak self] _ in
+                let handle = { self?.handleMediaCommand(action) ?? .commandFailed }
+                return Thread.isMainThread ? handle() : DispatchQueue.main.sync(execute: handle)
+            }
+            mediaCommandTargets.append((command, target))
+        }
+    }
+
+    private func handleMediaCommand(_ action: String) -> MPRemoteCommandHandlerStatus {
+        inputDiagnostic("media command=\(action) speechActive=\(isSpeechActive)")
+        guard isSpeechActive else { return .noSuchContent }
+        switch action {
+        case "toggle": setPlaybackPaused(!isPlaybackPaused)
+        case "pause": setPlaybackPaused(true)
+        case "play": setPlaybackPaused(false)
+        case "stop": stopSpeaking()
+        default: return .commandFailed
+        }
+        return .success
+    }
+
+    private func updateNowPlaying(active: Bool) {
+        let mode = active ? (isPlaybackPaused ? "paused" : "playing") : "idle"
+        guard nowPlayingMode != mode else { return }
+        nowPlayingMode = mode
+        let center = MPNowPlayingInfoCenter.default()
+        if active {
+            center.nowPlayingInfo = [MPMediaItemPropertyTitle: "Voice playback",
+                                     MPMediaItemPropertyArtist: "Just Aloud",
+                                     MPNowPlayingInfoPropertyPlaybackRate: isPlaybackPaused ? 0.0 : 1.0,
+                                     MPNowPlayingInfoPropertyIsLiveStream: true]
+            center.playbackState = isPlaybackPaused ? .paused : .playing
+        } else {
+            center.playbackState = .stopped
+            center.nowPlayingInfo = nil
+        }
+    }
+
+    #if TESTING
+    func testSpeechUIThread() {
+        var completed = false
+        speechUIProbe = {
+            precondition(Thread.isMainThread, "Speech UI must run on main")
+            // Construct the same AppKit object that crashed in the mute path.
+            _ = NSAlert()
+            completed = true
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [self] in runSpeak() }
+        let deadline = Date().addingTimeInterval(5)
+        while !completed && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        precondition(completed, "Background speech request must reach main")
+        speechUIProbe = nil
+        print("PASS: background speech request constructs AppKit alert on main without synthesis")
+    }
+
+    func testMediaCommands() throws {
+        testSpeechUIThread()
+        func check(_ value: Bool, _ label: String) {
+            if !value { fatalError("FAIL: " + label) }
+            print("PASS: " + label)
+        }
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        let clipboardRequest = shortcutStartGeneration
+        let clipboardBaseline = clipboard.changeCount
+        var clipboardReady = false
+        let clipboardStart = ProcessInfo.processInfo.systemUptime
+        waitForCopiedText(since: clipboardBaseline, request: clipboardRequest,
+                          deadline: clipboardStart + 1, pasteboard: clipboard) { clipboardReady = $0 == "Selected text" }
+        check(!clipboardReady, "unchanged clipboard waits for copy")
+        clipboard.clearContents()
+        clipboard.setString("Selected text", forType: .string)
+        let clipboardTestDeadline = Date().addingTimeInterval(0.15)
+        while !clipboardReady && Date() < clipboardTestDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        }
+        check(clipboardReady && ProcessInfo.processInfo.systemUptime - clipboardStart < 0.2,
+              "copied text starts before old fixed delay")
+        var expiredClipboardReady = false
+        waitForCopiedText(since: clipboard.changeCount, request: clipboardRequest,
+                          deadline: 0, pasteboard: clipboard) { expiredClipboardReady = $0 != nil }
+        check(!expiredClipboardReady, "copy timeout rejects stale clipboard text")
+        var cancelledClipboardReady = false
+        waitForCopiedText(since: clipboard.changeCount, request: clipboardRequest - 1,
+                          deadline: 0, pasteboard: clipboard) { _ in cancelledClipboardReady = true }
+        check(!cancelledClipboardReady, "cancelled copy cannot start playback")
+        let selectedTextPath = (playbackRuntimeDir as NSString).appendingPathComponent("just_aloud_text")
+        let selectedStatusPath = (playbackRuntimeDir as NSString).appendingPathComponent("just_aloud_status")
+        let earlierText = "Earlier 👋🏽 sentence. "
+        let pendingText = "Current sentence still arriving. Following sentence."
+        try (earlierText + pendingText).write(toFile: selectedTextPath, atomically: true, encoding: .utf8)
+        try "0\n0.01\n\(earlierText.unicodeScalars.count)\n31\npcm-stream\n".write(
+            toFile: selectedStatusPath, atomically: true, encoding: .utf8)
+        check(calculateRemainingText() == pendingText, "streaming respeak retains unread current sentence and Unicode offset")
+        try "0\n0\n0\n31\npcm-stream\n".write(
+            toFile: selectedStatusPath, atomically: true, encoding: .utf8)
+        check(calculateRemainingText() == earlierText + pendingText, "unknown stream duration never skips selected text")
+        try? FileManager.default.removeItem(atPath: selectedTextPath)
+        try? FileManager.default.removeItem(atPath: selectedStatusPath)
+        var tap = RightShiftTap()
+        let rightDown = CGEventFlags(rawValue: CGEventFlags.maskShift.rawValue | 0x4)
+        func event(_ type: CGEventType, _ code: Int64, _ flags: CGEventFlags,
+                   _ time: TimeInterval, active: Bool = false) -> RightShiftAction? {
+            tap.update(type: type, code: code, flags: flags, time: time, active: active)
+        }
+        func shiftTap(_ time: TimeInterval, active: Bool = false, held: TimeInterval = 0.05) -> RightShiftAction? {
+            _ = event(.flagsChanged, 60, rightDown, time, active: active)
+            return event(.flagsChanged, 60, [], time + held, active: active)
+        }
+        check(shiftTap(1) == nil, "idle single Right Shift does nothing")
+        check(shiftTap(1.2) == .start, "idle double Right Shift starts once")
+        check(shiftTap(1.3, active: true) == .togglePlayback, "active single Right Shift toggles playback")
+        check(shiftTap(1.5, active: true) == .togglePlayback, "next active tap toggles back without restart")
+        tap.reset()
+        check(shiftTap(2) == nil && shiftTap(3) == nil, "expired double tap does not start")
+        tap.reset()
+        check(shiftTap(4, held: 0.6) == nil && shiftTap(4.7) == nil, "held Shift is not a tap")
+        for type in [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel] {
+            tap.reset()
+            _ = shiftTap(5)
+            _ = event(.flagsChanged, 60, rightDown, 5.1)
+            _ = event(type, 0, rightDown, 5.12)
+            check(event(.flagsChanged, 60, [], 5.15) == nil && shiftTap(5.2) == nil,
+                  "typing/mouse/scroll cancels both current and first tap: \(type.rawValue)")
+        }
+        tap.reset()
+        _ = event(.flagsChanged, 56, .maskShift, 6)
+        check(event(.flagsChanged, 56, [], 6.05) == nil, "Left Shift does nothing")
+        _ = event(.flagsChanged, 60, rightDown, 6.1)
+        _ = event(.flagsChanged, 56, rightDown, 6.12)
+        check(event(.flagsChanged, 60, .maskShift, 6.15) == nil,
+              "releasing Right Shift with Left Shift held does nothing")
+        tap.reset()
+        _ = shiftTap(7)
+        _ = event(.flagsChanged, 55, .maskCommand, 7.1)
+        _ = event(.flagsChanged, 55, [], 7.12)
+        check(shiftTap(7.2) == nil, "another modifier cancels idle pair")
+        tap.reset()
+        _ = shiftTap(8)
+        _ = event(.keyDown, 8, .maskCommand, 8.1)
+        check(shiftTap(8.2) == nil, "synthetic copy cancels idle pair")
+        tap.reset()
+        _ = shiftTap(9)
+        tap.reset()
+        check(shiftTap(9.2) == nil, "tap reset discards pending first tap")
+        tap.reset()
+        _ = shiftTap(10)
+        _ = shiftTap(10.2, active: true)
+        check(shiftTap(10.3) == nil, "session transition clears idle pair")
+        // Right Option/AltGr are now entirely ordinary modifiers.
+        tap.reset()
+        _ = event(.flagsChanged, 61, .maskAlternate, 11)
+        check(event(.flagsChanged, 61, [], 11.1) == nil, "Right Option no longer starts speech")
+        tap.reset()
+        _ = event(.flagsChanged, 60, rightDown, 12)
+        check(!tap.beginHold(time: 12.49), "hold waits for half-second threshold")
+        check(tap.beginHold(time: 12.5), "half-second hold begins reading")
+        check(!tap.beginHold(time: 12.6), "held key starts only once")
+        check(event(.flagsChanged, 60, [], 12.7) == .endHold, "release ends hold without tap")
+        tap.reset()
+        _ = event(.flagsChanged, 60, rightDown, 13)
+        _ = event(.keyDown, 0, rightDown, 13.1)
+        check(!tap.beginHold(time: 13.6), "typing before threshold prevents hold")
+        tap.reset()
+        _ = event(.flagsChanged, 60, CGEventFlags(rawValue: rightDown.rawValue | 0x2), 13.7)
+        check(!tap.beginHold(time: 14.2), "both Shift keys together cannot begin hold")
+
+        _ = event(.flagsChanged, 60, rightDown, 14)
+        _ = tap.beginHold(time: 14.5)
+        check(event(.keyDown, 0, rightDown, 14.6) == .endHold, "typing during hold ends momentary reading")
+        _ = event(.flagsChanged, 60, rightDown, 15)
+        _ = tap.beginHold(time: 15.5)
+        check(tap.reset() == .endHold, "tap disable/reset releases held playback")
+        check(handleMediaCommand("toggle") == .noSuchContent, "idle media key does not start speech")
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        isSpeakingFlag = true
+        check(handleMediaCommand("pause") == .success, "pause accepted for active speech")
+        check(try String(contentsOfFile: audioControlPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "pause", "pause routed to audio helper")
+        _ = handleMediaCommand("pause")
+        check(isPlaybackPaused, "repeated pause remains paused")
+        _ = handleMediaCommand("play")
+        check(!isPlaybackPaused, "play resumes speech")
+        check(try String(contentsOfFile: audioControlPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "play", "resume routed to audio helper")
+        handleRightShift(.togglePlayback)
+        check(isPlaybackPaused && isSpeakingFlag, "Right Shift pauses without stopping speech")
+        handleRightShift(.togglePlayback)
+        check(!isPlaybackPaused && isSpeakingFlag, "Right Shift resumes same speech")
+        shortcutStartPending = true
+        handleRightShift(.togglePlayback)
+        check(!isPlaybackPaused, "tap during clipboard start window does not pause or restart")
+        handleRightShift(.start)
+        check(shortcutStartPending, "pending start rejects duplicate launch")
+        shortcutStartPending = false
+        setPlaybackPaused(true)
+        handleRightShift(.beginHold)
+        check(!isPlaybackPaused && isSpeakingFlag, "hold resumes existing speech")
+        handleRightShift(.endHold)
+        check(isPlaybackPaused && isSpeakingFlag, "release pauses existing speech without stopping")
+        handleRightShift(.beginHold)
+        speakGeneration += 1 // Another request replaced the held session.
+        handleRightShift(.endHold)
+        check(!isPlaybackPaused && isSpeakingFlag, "release leaves replacement session alone")
+        isSpeakingFlag = false
+        var launches = 0
+        speechUIProbe = { launches += 1; self.speakGeneration += 1; self.isSpeakingFlag = true }
+        handleRightShift(.beginHold)
+        check(shortcutStartPending, "hold schedules selected-text reading")
+        handleRightShift(.endHold)
+        let cancelledDeadline = Date().addingTimeInterval(0.25)
+        while Date() < cancelledDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        check(launches == 0 && !shortcutStartPending && !isSpeakingFlag,
+              "release before clipboard delay prevents late launch")
+        handleRightShift(.beginHold)
+        isSpeakingFlag = true; speakGeneration += 1 // Unrelated launch during clipboard delay.
+        let replacedDeadline = Date().addingTimeInterval(0.25)
+        while Date() < replacedDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        check(launches == 0 && isSpeakingFlag, "pending hold does not overwrite a new request")
+        handleRightShift(.endHold)
+        check(isSpeakingFlag, "cancelled hold release preserves new request")
+        isSpeakingFlag = false
+
+        // A new double-click must make an old session ineligible for resume.
+        isSpeakingFlag = true
+        invalidateSelectionSession()
+        check(!hasShiftPlaybackSession, "new selection invalidates old Shift playback session")
+        isSpeakingFlag = false
+        selectionRefreshPending = false
+        shortcutTestPasteboard = clipboard
+        shortcutCopyProbe = {
+            clipboard.clearContents()
+            clipboard.setString("Fresh selection", forType: .string)
+        }
+        isSpeakingFlag = true
+        invalidateSelectionSession()
+        handleRightShift(.start)
+        check(launches == 1 && isSpeakingFlag && !selectionRefreshPending,
+              "new selection starts fresh speech instead of resuming old speech")
+        invalidateSelectionSession()
+        handleRightShift(.beginHold)
+        check(launches == 2 && isSpeakingFlag && shiftHoldActive && shiftHoldOwnsSession,
+              "hold on new selection replaces old speech and retains hold ownership")
+        handleRightShift(.endHold)
+        check(!isSpeakingFlag, "release stops fresh selection owned by replacement hold")
+        isSpeakingFlag = false
+        launches = 0
+        // Exercise the real timer with synthetic gesture state, without posting keys or synthesis.
+        let now = ProcessInfo.processInfo.systemUptime
+        _ = rightShiftTap.update(type: .flagsChanged, code: 60, flags: rightDown, time: now, active: false)
+        scheduleRightShiftHold()
+        let holdDeadline = Date().addingTimeInterval(0.85)
+        while launches == 0 && Date() < holdDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        check(launches == 1 && isSpeakingFlag, "hold timer launches reading once while pressed")
+        if let action = rightShiftTap.reset() { handleRightShift(action) }
+        scheduleRightShiftHold()
+        check(!isSpeakingFlag && !shiftHoldActive, "release stops session owned by hold")
+        speechUIProbe = nil
+        shortcutCopyProbe = nil
+        shortcutTestPasteboard = nil
+        runSpeak(startGuard: { false })
+        check(!isSpeakingFlag, "cancelled launch guard never starts speech")
+        isSpeakingFlag = false
+        updateNowPlaying(active: false)
+        check(MPNowPlayingInfoCenter.default().nowPlayingInfo == nil, "finished speech releases Now Playing")
+    }
+    #endif
+
+    private func clearNowPlaying() {
+        updateNowPlaying(active: false)
+        for (command, target) in mediaCommandTargets { command.removeTarget(target) }
+        mediaCommandTargets.removeAll()
+    }
+
+    private func setPlaybackPaused(_ paused: Bool) {
+        guard isSpeechActive else { return }
+        isPlaybackPaused = paused
+        sendAudioControl(paused ? "pause" : "play")
+        setSpeaking(true)
+        updateNowPlaying(active: true)
+    }
+
     @objc private func togglePlaybackPause() {
         guard isSpeechActive else { return }
-        isPlaybackPaused.toggle()
-        sendAudioControl(isPlaybackPaused ? "pause" : "play")
-        setSpeaking(true)
+        setPlaybackPaused(!isPlaybackPaused)
     }
 
     @objc private func seekBackward() { sendAudioControl("seek:-10") }
@@ -1631,7 +2221,7 @@ private struct JustAloudSettingsView: View {
     #endif
 
     func calculateRemainingText() -> String? {
-        let tmpDir = NSTemporaryDirectory()
+        let tmpDir = playbackRuntimeDir
         let textPath = (tmpDir as NSString).appendingPathComponent("just_aloud_text")
         let statusPath = (tmpDir as NSString).appendingPathComponent("just_aloud_status")
 
@@ -1646,6 +2236,14 @@ private struct JustAloudSettingsView: View {
 
         let lines = statusStr.components(separatedBy: .newlines)
             .filter { !$0.isEmpty }
+        // A received-so-far audio duration is not the sentence total. Voice or
+        // speed changes must replay the current sentence rather than skip words
+        // whose audio has not arrived. Records use Unicode scalar offsets.
+        if lines.count >= 5, lines[4] == "pcm-stream",
+           let offset = Int(lines[2]), offset >= 0, offset < text.unicodeScalars.count {
+            let index = text.unicodeScalars.index(text.unicodeScalars.startIndex, offsetBy: offset)
+            return String(text.unicodeScalars[index...])
+        }
         guard lines.count >= 2,
               let startTime = TimeInterval(lines[0]),
               let duration = TimeInterval(lines[1]),
@@ -2222,7 +2820,7 @@ private struct JustAloudSettingsView: View {
     private func buildSentencePauseSliderItem() -> NSMenuItem {
         let menuItem = NSMenuItem()
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 66))
-        let value = min(max(config.sentencePause, 0), 5_000)
+        let value = min(max(config.sentencePause, 0), sentencePauseMaximum)
 
         let title = NSTextField(labelWithString: "Sentence Pause")
         title.frame = NSRect(x: 18, y: 40, width: 140, height: 18)
@@ -2243,7 +2841,7 @@ private struct JustAloudSettingsView: View {
         valueButton.setAccessibilityValueDescription("\(value) milliseconds")
         view.addSubview(valueButton)
 
-        let slider = NSSlider(value: Double(value), minValue: 0, maxValue: 5_000,
+        let slider = NSSlider(value: Double(value), minValue: 0, maxValue: Double(sentencePauseMaximum),
                               target: self, action: #selector(sentencePauseSliderChanged(_:)))
         slider.frame = NSRect(x: 40, y: 12, width: 198, height: 22)
         slider.autoresizingMask = [.width]
@@ -2253,7 +2851,7 @@ private struct JustAloudSettingsView: View {
         slider.setAccessibilityValueDescription("\(value) milliseconds")
         view.addSubview(slider)
 
-        for (text, x) in [("0 s", 9.0), ("5 s", 242.0)] {
+        for (text, x) in [("0 s", 9.0), ("1 s", 242.0)] {
             let endpoint = NSTextField(labelWithString: text)
             endpoint.frame = NSRect(x: x, y: 14, width: 30, height: 16)
             if x > 100 { endpoint.autoresizingMask = [.minXMargin] }
@@ -2557,11 +3155,11 @@ private struct JustAloudSettingsView: View {
         let valueButton = view.viewWithTag(4201) as! NSButton
         var checks = 0
         func check(_ condition: Bool) { precondition(condition); checks += 1 }
-        check(slider.minValue == 0 && slider.maxValue == 5_000)
+        check(slider.minValue == 0 && slider.maxValue == 1_000)
         check(slider.isContinuous)
         check(valueButton.action == #selector(editSentencePause))
-        for (raw, expected) in [(0.0, 0), (49.0, 50), (250.0, 250),
-                                (400.0, 400), (2481.0, 2500), (5000.0, 5000)] {
+        for (raw, expected) in [(0.0, 0), (10.0, 10), (20.0, 20), (30.0, 30), (40.0, 40),
+                                (49.0, 50), (250.0, 250), (400.0, 400), (990.0, 990), (1000.0, 1000), (5000.0, 1000)] {
             slider.doubleValue = raw
             check(slider.sendAction(slider.action, to: slider.target))
             check(config.sentencePause == expected)
@@ -2998,7 +3596,7 @@ private struct JustAloudSettingsView: View {
     }
 
     private func setSentencePause(_ value: Int) {
-        let bounded = min(max(value, 0), 5_000)
+        let bounded = min(max(value, 0), sentencePauseMaximum)
         guard config.sentencePause != bounded else { return }
         config.sentencePause = bounded
         config.save()
@@ -3028,7 +3626,7 @@ private struct JustAloudSettingsView: View {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Sentence Pause"
-        alert.informativeText = "Milliseconds of actual silence between sentences. Enter a value from 0 to 5000."
+        alert.informativeText = "Milliseconds of actual silence between sentences. Enter a value from 0 to 1000."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
@@ -3038,10 +3636,10 @@ private struct JustAloudSettingsView: View {
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let text = field.stringValue.trimmingCharacters(in: .whitespaces)
-        guard let value = Int(text), (0...5_000).contains(value) else {
+        guard let value = Int(text), (0...sentencePauseMaximum).contains(value) else {
             let error = NSAlert()
             error.messageText = "Invalid Sentence Pause"
-            error.informativeText = "Enter a whole number from 0 to 5000 milliseconds."
+            error.informativeText = "Enter a whole number from 0 to 1000 milliseconds."
             error.alertStyle = .warning
             error.runModal()
             return
@@ -3389,7 +3987,7 @@ private struct JustAloudSettingsView: View {
         let accessibilityRow = welcomeSetupRow(
             symbol: "accessibility",
             title: "Accessibility permission",
-            detail: "Required only for the global ⌥⇧/ shortcut that reads selected text.",
+            detail: "Required for Right Shift taps and the ⌥⇧/ shortcut that reads selected text.",
             buttonTitle: "Enable…",
             action: #selector(welcomeRequestAccessibility))
         let migrationRow = welcomeSetupRow(
@@ -3813,6 +4411,11 @@ private struct JustAloudSettingsView: View {
 // MARK: - Entry point
 
 #if TESTING
+if CommandLine.arguments.contains("--test-media-commands") {
+    _ = NSApplication.shared
+    try AppDelegate().testMediaCommands()
+    exit(0)
+}
 if CommandLine.arguments.contains("--test-credit-usage") {
     _ = NSApplication.shared
     AppDelegate().testCreditUsage()

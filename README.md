@@ -30,7 +30,8 @@ permissions or configuration you need to complete yourself.
 
 ## Features
 
-- Pause and resume without losing position
+- Streams ElevenLabs audio into playback as it arrives, while the request is still running
+- Pause and resume without losing position, including the keyboard play/pause key
 - Skip backward or forward 10 seconds and stop playback
 - Download the complete generated recording as a WAV, without regenerating
   speech or spending additional synthesis credits
@@ -44,6 +45,22 @@ permissions or configuration you need to complete yourself.
 - Safe opt-in migration from Speak11 without removing the original installation
 - Native first-launch welcome and setup screen, reopenable from the app menu
 - Native Open at Login control under Settings, with macOS approval-state feedback
+
+### Streaming playback
+
+ElevenLabs playback starts from the first usable audio samples, without waiting
+for the whole sentence to download. The selected voice, model, and delivery
+settings stay the same. Network and synthesis time still precede the first audio.
+Pause/resume, pitch-preserving playback speed, sentence pauses, media keys, and
+Right Shift controls remain available. Seeking is limited to audio already
+received. If a network stall empties the audio buffer, playback waits and resumes
+when more audio arrives. Changing voice or speed restarts the current sentence so
+unread words cannot be skipped while the full duration is still unknown.
+
+The complete received audio is retained privately for WAV export. Failed or
+cancelled streams do not replace the previous complete recording. Streaming uses
+24 kHz mono PCM; local synthesis and the narration connector retain their existing
+paths. An older audio helper falls back to buffered playback.
 
 ### Download a recording
 
@@ -95,7 +112,7 @@ no longer have main-menu controls. Unsupported model options are not sent.
   performed on Apple Silicon
 - Apple Silicon for optional local Kokoro TTS
 - An ElevenLabs API key for cloud synthesis
-- Accessibility permission for the global `⌥⇧/` shortcut
+- Accessibility permission for Right Shift taps and the global `⌥⇧/` shortcut
 
 ## Install
 
@@ -143,7 +160,7 @@ GitHub release.
 
 On first launch, choose **Enable…** in Welcome & Setup and allow Just Aloud in
 **System Settings → Privacy & Security → Accessibility**. This permission is
-used only to read selected text when you press the global `⌥⇧/` shortcut. You
+used for Right Shift playback taps and reading selected text with `⌥⇧/`. You
 can reopen the guidance from **Just Aloud → Welcome & Setup…**.
 
 The upstream preset voice IDs are part of Speak11's public stable source. Custom
@@ -151,7 +168,18 @@ voice IDs are personal data and are never included in this repository.
 
 ## Playback
 
-Select text in any app and press `⌥⇧/`. The media row provides Back 10 seconds,
+Select text in any app and double-tap **Right Shift** to start reading. During
+an active Just Aloud speech session, tap Right Shift once to pause and again to
+resume from the same position. **Hold Right Shift for half a second** to read
+while held; release to stop the reading started by that hold. If a session
+already exists, holding resumes it and releasing pauses it without losing its
+position. These gestures control Just Aloud only. Tap briefly
+(release within 350 ms), with both releases within 400 ms to start. Shift with
+another key, modifier, mouse click, or scrolling retains normal behavior and
+cancels the gesture. Right Option/AltGr no longer triggers speech.
+
+The existing `⌥⇧/` read/stop shortcut and keyboard play/pause key remain available.
+The media row provides Back 10 seconds,
 Pause/Resume, Forward 10 seconds, and Stop. The waveform animates only during
 audible playback. It remains static during network/model generation,
 inter-sentence pauses, pause, stop, and idle states.

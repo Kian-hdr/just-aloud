@@ -19,9 +19,9 @@ if [ -d "$APP" ]; then
 fi
 mkdir -p "$MACOS" "$RESOURCES" "$SWIFT_CACHE"
 for arch in arm64 x86_64; do
-    xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" -O \
+    xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" "${SWIFT_OPTIMIZATION:--O}" \
         "$ROOT/JustAloud.swift" -o "$BUILD_DIR/JustAloud-$arch"
-    xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" -O \
+    xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" "${SWIFT_OPTIMIZATION:--O}" \
         "$ROOT/just-aloud-audio.swift" -o "$BUILD_DIR/just-aloud-audio-$arch"
 done
 xcrun lipo -create "$BUILD_DIR/JustAloud-arm64" "$BUILD_DIR/JustAloud-x86_64" -output "$MACOS/JustAloud"

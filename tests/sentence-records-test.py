@@ -58,7 +58,14 @@ for source in scripts:
 if [ "$1" = play-queue ]; then
   while IFS= read -r line; do
     printf '%s\\n' "$line" >> "$TEST_QUEUE_LOG"
-    printf '0.1\\nDONE\\n'
+    if [ "${TEST_PLAYBACK_FAILURE:-}" = duration ]; then
+      printf 'ERROR\\n'; exit 1
+    fi
+    printf '0.1\\n'
+    if [ "${TEST_PLAYBACK_FAILURE:-}" = completion ]; then
+      printf 'ERROR\\n'; exit 1
+    fi
+    printf 'DONE\\n'
   done
 else
   exec "$TEST_EXPORT_HELPER" "$@"
@@ -94,6 +101,7 @@ else:
                'ELEVENLABS_API_KEY': 'test-placeholder', 'ELEVENLABS_VOICE_ID': 'test-voice',
                'TTS_BACKEND': 'elevenlabs', 'TTS_BACKENDS_INSTALLED': 'elevenlabs',
                'JUST_ALOUD_MUTE_CHECKED': '1', 'JUST_ALOUD_NO_QUEUE_PLAYER': '',
+               'JUST_ALOUD_DISABLE_STREAMING': '1',
                'JUST_ALOUD_DISABLE_RECORDING': '0', 'JUST_ALOUD_RECORDING_ROOT': str(recordings),
                'TEST_EXPORT_HELPER': str(helper), 'TEST_AUDIO': str(fixture),
                'TEST_REQUEST_LOG': str(requests), 'TEST_QUEUE_LOG': str(queue),
@@ -190,5 +198,33 @@ split_sentences "$text"
                   f'{failure}: previous complete exports preserved')
             check(len(list(recordings.glob('recording.*'))) == len(complete_before),
                   f'{failure}: partial recording removed')
+        # Real cleaner and native language detector without the local-TTS venv.
+        normalizer = repo / 'normalize.py'
+        if source.parent != repo:
+            normalizer = source.parent / 'just-aloud-normalize.py'
+        shutil.copy(normalizer, bin_dir / 'just-aloud-normalize.py')
+        text = '**Das ist ein deutscher Text.**\n\nDie Messung beträgt 25 %.\n\n30 Minuten.'
+        for path in [requests, queue, dialogs]:
+            path.write_text('')
+        result = subprocess.run(['/bin/bash', str(script)], input=text, text=True,
+            capture_output=True, timeout=30, env={**env, 'VENV_PYTHON': '/missing/python'})
+        check(result.returncode == 0, result.stderr)
+        payloads = [json.loads(line) for line in requests.read_text().splitlines()]
+        check(all(p.get('language_code') == 'de' for p in payloads), 'German language on every chunk')
+        check('25 %' in ' '.join(p['text'] for p in payloads), 'German numbers/symbols stay intact')
+        check('**' not in ' '.join(p['text'] for p in payloads), 'Markdown cleaned without local venv')
+        check(all(p.get('previous_text') == payloads[i-1]['text'] for i,p in enumerate(payloads) if i),
+              'preceding text retained as synthesis context')
+        complete_before = set(recordings.glob('recording.*/complete'))
+        for failure in ['duration', 'completion']:
+            for path in [requests, queue, dialogs]:
+                path.write_text('')
+            result = subprocess.run(['/bin/bash', str(script)], input='First. Second. Third.',
+                text=True, capture_output=True, timeout=30,
+                env={**env, 'VENV_PYTHON': '/missing/python', 'TEST_PLAYBACK_FAILURE': failure})
+            check(result.returncode != 0, 'playback failure must fail the script')
+            check('audio playback failed' in result.stderr, 'playback failure is visible')
+            check(set(recordings.glob('recording.*/complete')) == complete_before,
+                  'failed playback cannot publish a complete recording')
     print(f'PASS: {source.name} record encoding, offsets, pauses, exports, and visible chunk failures')
 print(f'PASS: {checks} sentence-record regression checks across {len(scripts)} script copies')

@@ -5,7 +5,17 @@ Architecture: source detection -> front-end -> shared back-end.
 Each front-end converts its source format into clean prose.
 The back-end never knows the source.
 """
-import re, sys, unicodedata as _ud, ftfy
+import os, re, sys, unicodedata as _ud
+try:
+    import ftfy
+except ImportError:
+    class ftfy:
+        @staticmethod
+        def fix_text(text):
+            return _ud.normalize('NFC', text)
+
+_LANGUAGE = os.environ.get('JUST_ALOUD_LANGUAGE', '')
+
 
 # ── Shared data (used by front-ends and back-end) ────────────────
 
@@ -127,7 +137,7 @@ def _is_markdown(t):
         if re.search(r'^>\s', t, re.MULTILINE):             score += 1
         if re.search(r'^---\s*$', t, re.MULTILINE):         score += 1
         if re.search(r'`[^`]+`', t):                        score += 1
-    return score >= 3
+    return has_high and score >= 2
 
 # ── Markdown front-end ────────────────────────────────────────────
 
@@ -184,7 +194,15 @@ def _frontend_markdown(t):
 
     # ── M8: Block elements ──
     # GFM tables (header + separator + rows).
-    t = re.sub(r'(?:^\|[^\n]+\|\s*\n){2,}', 'Table omitted.\n', t, flags=re.MULTILINE)
+    def _table(m):
+        rows = []
+        for line in m.group().splitlines():
+            cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+            if all(re.fullmatch(r':?-{3,}:?', cell) for cell in cells):
+                continue
+            rows.append('; '.join(cells).rstrip('.') + '.')
+        return '\n'.join(rows) + '\n'
+    t = re.sub(r'(?:^\|[^\n]+\|[ \t]*(?:\n|$)){2,}', _table, t, flags=re.MULTILINE)
     # Obsidian callouts: > [!note] Title\n> content → "Note: Title. content"
     def _callout(m):
         ctype = m.group(1).capitalize()
@@ -801,7 +819,7 @@ def _frontend_latex(t):
 
 # ── PDF front-end ────────────────────────────────────────────────
 
-def _frontend_pdf(t):
+def _frontend_pdf(t, citations=True):
     """Convert PDF-extracted text into clean prose."""
     # Encoding: fix mojibake.
     t = ftfy.fix_text(t)
@@ -833,14 +851,15 @@ def _frontend_pdf(t):
     t = re.sub(r'\n{2,}', '\x00', t)
     t = re.sub(r'(?<![.!?:\x22\x27])\n', ' ', t)
     t = t.replace('\x00', '\n\n')
-    # Superscript citations copied from PDF with a space: "estimates 2 ." or "rates 1,3,5 ."
-    # The space before punctuation is the telltale PDF superscript extraction artifact.
-    t = re.sub(r'(?<=[a-z]) (\d{1,3}(?:\s*,\s*\d{1,3})*)(?= [.,;:?!])', '', t)
-    # Glued superscript citations: forests11. → forests.
-    t = re.sub(r'(?<=[a-z]{4})\d{2,3}(?=[.,;:?!)\]\s]|$)', '', t)
-    # Post-period superscript citations: automation.1,2 The → automation. The
-    # 4+ lowercase before period excludes abbreviations (Fig.3, Ref.4, Eq.2, Sect.7).
-    t = re.sub(r'(?<=[a-z]{4})\.\d{1,3}(?:\s*[,\u2013\u2014-]\s*\d{1,3})*(?=\s+[A-Z])', '.', t)
+    if citations:
+        # Superscript citations copied from PDF with a space: "estimates 2 ." or "rates 1,3,5 ."
+        # The space before punctuation is the telltale PDF superscript extraction artifact.
+        t = re.sub(r'(?<=[a-z]) (\d{1,3}(?:\s*,\s*\d{1,3})*)(?= [.,;:?!])', '', t)
+        # Glued superscript citations: forests11. → forests.
+        t = re.sub(r'(?<=[a-z]{4})\d{2,3}(?=[.,;:?!)\]\s]|$)', '', t)
+        # Post-period superscript citations: automation.1,2 The → automation. The
+        # 4+ lowercase before period excludes abbreviations (Fig.3, Ref.4, Eq.2, Sect.7).
+        t = re.sub(r'(?<=[a-z]{4})\.\d{1,3}(?:\s*[,\u2013\u2014-]\s*\d{1,3})*(?=\s+[A-Z])', '.', t)
     # Scientific notation: 1.5 x 10^-3 spoken as full phrase.
     def _sci(m):
         raw = m.group(2)
@@ -899,7 +918,7 @@ def _phase0(t):
     t = re.sub(r'[\u00a0\u2007\u2009\u200a\u202f\u205f]', ' ', t)
     return t
 
-def _phaseA(t):
+def _phaseA(t, citations=True):
     """Phase A: Noise removal (URLs, DOIs, chemicals, citations)."""
     t = _CHEM_RE.sub(lambda m: _CHEM[m.group()], t)
     # Bare URLs (no protocol): go.nature.com/4rzrnyx → "go dot nature dot com slash 4rzrnyx"
@@ -918,19 +937,20 @@ def _phaseA(t):
     # URLs and DOIs.
     t = re.sub(r'https?://\S+', '', t)
     t = re.sub(r'(?i)\bdoi:\s*\S+', '', t)
-    # Citation references (scientific papers).
-    t = re.sub(r'(?<=[a-z]{4})\d+(?:\s*[,\u2013\u2014-]\s*\d+)+(?=[\s.,;:?!\x27\x22)\]]|$)', '', t)
-    t = re.sub(r'(?<=et al\.)\d+(?:\s*[,\u2013\u2014-]\s*\d+)*', '', t)
-    t = re.sub(r'\s*\[\d+(?:\s*[,;\u2013\u2014-]\s*\d+)*\]\s*', ' ', t)
-    # Mid-sentence superscript citations: "study 4 that" → "study that".
-    def _check_cite(m):
-        prev = m.group(1).lower()
-        if prev in _NUM_CONTEXT_WORDS or m.group(1).isdigit():
-            return m.group(0)
-        return m.group(1) + ' '
-    t = _CITE_PAT.sub(_check_cite, t)
-    _MONTHS = '(?:January|February|March|April|May|June|July|August|September|October|November|December)'
-    t = re.sub(r'\s*\((?:(?!' + _MONTHS + r')[A-Z][a-z]+(?:\s+(?:et\s+al\.|and\s+(?!' + _MONTHS + r')[A-Z][a-z]+))?(?:,?\s*\d{4})\s*(?:;\s*(?!' + _MONTHS + r')[A-Z][a-z]+(?:\s+(?:et\s+al\.|and\s+(?!' + _MONTHS + r')[A-Z][a-z]+))?(?:,?\s*\d{4})\s*)*)\)\s*', ' ', t)
+    if citations:
+        # Citation references (scientific papers).
+        t = re.sub(r'(?<=[a-z]{4})\d+(?:\s*[,\u2013\u2014-]\s*\d+)+(?=[\s.,;:?!\x27\x22)\]]|$)', '', t)
+        t = re.sub(r'(?<=et al\.)\d+(?:\s*[,\u2013\u2014-]\s*\d+)*', '', t)
+        t = re.sub(r'\s*\[\d+(?:\s*[,;\u2013\u2014-]\s*\d+)*\]\s*', ' ', t)
+        # Mid-sentence superscript citations: "study 4 that" → "study that".
+        def _check_cite(m):
+            prev = m.group(1).lower()
+            if prev in _NUM_CONTEXT_WORDS or m.group(1).isdigit():
+                return m.group(0)
+            return m.group(1) + ' '
+        t = _CITE_PAT.sub(_check_cite, t)
+        _MONTHS = '(?:January|February|March|April|May|June|July|August|September|October|November|December)'
+        t = re.sub(r'\s*\((?:(?!' + _MONTHS + r')[A-Z][a-z]+(?:\s+(?:et\s+al\.|and\s+(?!' + _MONTHS + r')[A-Z][a-z]+))?(?:,?\s*\d{4})\s*(?:;\s*(?!' + _MONTHS + r')[A-Z][a-z]+(?:\s+(?:et\s+al\.|and\s+(?!' + _MONTHS + r')[A-Z][a-z]+))?(?:,?\s*\d{4})\s*)*)\)\s*', ' ', t)
     return t
 
 def _phaseB(t):
@@ -1191,13 +1211,17 @@ def _phaseD(t):
 
 t = sys.stdin.read()
 
+t = ftfy.fix_text(t)
+
 # Source detection.
 if _is_latex(t):
     frontend = 'latex'
 elif _is_markdown(t):
     frontend = 'markdown'
-else:
+elif any(c in t for c in '\ufb00\ufb01\ufb02\ufb03\ufb04\u00ad'):
     frontend = 'pdf'
+else:
+    frontend = 'plain'
 print(f'[normalize] frontend={frontend}', file=sys.stderr)
 
 # Front-end: convert source format to clean prose.
@@ -1207,12 +1231,16 @@ elif frontend == 'markdown':
     t = _frontend_markdown(t)
 elif frontend == 'pdf':
     t = _frontend_pdf(t)
+elif _LANGUAGE in ('', 'en'):
+    t = _frontend_pdf(t, citations=False)
 
 # Shared back-end: source-agnostic normalization.
 t = _phase0(t)
-t = _phaseA(t)
-t = _phaseB(t)
-t = _phaseC(t)
+# English scientific expansion must not insert English words into other languages.
+if _LANGUAGE in ('', 'en'):
+    t = _phaseA(t, citations=frontend in ('pdf', 'latex'))
+    t = _phaseB(t)
+    t = _phaseC(t)
 t = _phaseD(t)
 
 sys.stdout.write(t)

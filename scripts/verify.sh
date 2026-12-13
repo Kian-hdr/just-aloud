@@ -12,6 +12,7 @@ python3 agent/test_install.py
 bash tests/test.sh --fast
 bash tests/sentence-pause-slider-test.sh
 bash tests/menu-layout-test.sh
+bash tests/media-controls-test.sh
 bash tests/credit-usage-test.sh
 bash tests/recording-test.sh
 ./scripts/scan-secrets.sh
