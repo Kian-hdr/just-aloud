@@ -1983,6 +1983,12 @@ check "just-aloud.sh: unmutes system audio on confirmation" \
 check "just-aloud.sh: mute check exits on Cancel" \
     "yes" "$(awk '/MUTE_CHECKED/,/exit 0/' "$SPEAK_SH" | grep -q 'exit 0' && echo "yes" || echo "no")"
 
+# Read the whole pipeline before reporting a match. A quiet grep can exit
+# early, leaving awk or echo with SIGPIPE under pipefail.
+grep_match() {
+    grep "$@" >/dev/null
+}
+
 # ── 39. Sentence-by-sentence generation ──────────────────────────
 
 section "Sentence-by-sentence generation"
@@ -1998,10 +2004,10 @@ check "just-aloud.sh: run_elevenlabs_tts function exists" \
 
 # Pipeline loops parse offset/len from split_sentences and pass to play_audio
 check "just-aloud.sh: local loop passes sentence offset to play_audio" \
-    "yes" "$(awk '/^play_on_device\(\)/,/^}/' "$SPEAK_SH" | grep -q 'play_audio.*_OFFSET.*_SENT_LEN' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^play_on_device\(\)/,/^}/' "$SPEAK_SH" | grep_match 'play_audio.*_OFFSET.*_SENT_LEN' && echo "yes" || echo "no")"
 
 check "just-aloud.sh: cloud loop passes sentence offset to play_audio" \
-    "yes" "$(awk '/ElevenLabs.*cloud/,/^fi/' "$SPEAK_SH" | grep -q 'play_audio.*_OFFSET.*_SENT_LEN' && echo "yes" || echo "no")"
+    "yes" "$(awk '/ElevenLabs.*cloud/,/^fi/' "$SPEAK_SH" | grep_match 'play_audio.*_OFFSET.*_SENT_LEN' && echo "yes" || echo "no")"
 
 # Functional tests for sentence splitting
 _SPLIT_PY="${VENV_PYTHON:-python3}"
@@ -2062,7 +2068,7 @@ check "just-aloud.sh: cleanup kills PLAY_PID" \
     "yes" "$(grep -q 'kill "\$PLAY_PID"' "$SPEAK_SH" && echo "yes" || echo "no")"
 
 check "just-aloud.sh: play_audio does NOT write to PID file" \
-    "no" "$(awk '/^play_audio\(\)/,/^}/' "$SPEAK_SH" | grep -q 'PID_FILE' && echo "yes" || echo "no")"
+    "no" "$(awk '/^play_audio\(\)/,/^}/' "$SPEAK_SH" | grep_match 'PID_FILE' && echo "yes" || echo "no")"
 
 check "just-aloud.sh: toggle reads PID file and kills process" \
     "yes" "$(grep -q 'kill "\$OLD_PID"' "$SPEAK_SH" && echo "yes" || echo "no")"
@@ -2081,7 +2087,7 @@ check "wait_audio() defined" \
 
 # wait_audio must wait for PLAY_PID
 check "wait_audio waits for PLAY_PID" \
-    "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep -q 'wait.*PLAY_PID' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep_match 'wait.*PLAY_PID' && echo "yes" || echo "no")"
 
 # Pipeline: previous temp file tracking
 check "_PREV_TMP_FILE initialized" \
@@ -2092,10 +2098,10 @@ check "_PREV_TMP_DIR initialized" \
 
 # Cleanup must handle previous temp files (from the pipeline)
 check "cleanup removes _PREV_TMP_FILE" \
-    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep -q '_PREV_TMP_FILE' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep_match '_PREV_TMP_FILE' && echo "yes" || echo "no")"
 
 check "cleanup removes _PREV_TMP_DIR" \
-    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep -q '_PREV_TMP_DIR' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep_match '_PREV_TMP_DIR' && echo "yes" || echo "no")"
 
 # Both offline engines share the same queued playback loop.
 _LOCAL_LOOP=$(awk '/^play_on_device\(\)/,/^}/' "$SPEAK_SH")
@@ -2117,10 +2123,10 @@ check "transient early failures reuse complete offline playback loop" \
 
 # Previous temp file cleanup in loops
 check "local loop: cleans up _PREV_TMP_FILE" \
-    "yes" "$(echo "$_LOCAL_LOOP" | grep -q '_PREV_TMP_FILE' && echo "yes" || echo "no")"
+    "yes" "$(echo "$_LOCAL_LOOP" | grep_match '_PREV_TMP_FILE' && echo "yes" || echo "no")"
 
 check "cloud loop: cleans up _PREV_TMP_FILE" \
-    "yes" "$(echo "$_CLOUD_LOOP" | grep -q '_PREV_TMP_FILE' && echo "yes" || echo "no")"
+    "yes" "$(echo "$_CLOUD_LOOP" | grep_match '_PREV_TMP_FILE' && echo "yes" || echo "no")"
 
 # ── 42. Daemon generation lock (thread safety) ──────────────────
 
@@ -2143,11 +2149,11 @@ section "Signal handling and cleanup robustness"
 
 # cleanup() must disable set -e (bash 3.2 trap quirk)
 check "cleanup disables set -e" \
-    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep -q 'set +e' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep_match 'set +e' && echo "yes" || echo "no")"
 
 # cleanup handles empty PLAY_PID (guarded by -n)
 check "cleanup guards PLAY_PID with -n" \
-    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep -q '\[ -n "\$PLAY_PID" \]' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep_match '\[ -n "\$PLAY_PID" \]' && echo "yes" || echo "no")"
 
 # Separate traps: EXIT for normal cleanup, INT/TERM for signal cleanup + explicit exit
 # (bash resumes execution after a trap handler unless the handler calls exit)
@@ -2160,7 +2166,7 @@ check "trap TERM exits 143" \
 
 # cleanup only removes PID_FILE if it's ours (prevents clobbering a new instance)
 check "cleanup conditionally removes own PID_FILE" \
-    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep -q 'cat "\$PID_FILE".*\$\$' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep_match 'cat "\$PID_FILE".*\$\$' && echo "yes" || echo "no")"
 
 # ── 44. set -e containment ──────────────────────────────────────
 
@@ -2186,11 +2192,11 @@ check "toggle uses pkill -P to kill children first" \
 
 # Toggle only kills if process is alive (kill follows kill -0 check)
 check "toggle kill is inside if kill -0 block" \
-    "yes" "$(grep -A 5 'kill -0.*OLD_PID.*then' "$SPEAK_SH" | grep -q 'kill "\$OLD_PID"' && echo "yes" || echo "no")"
+    "yes" "$(grep -A 5 'kill -0.*OLD_PID.*then' "$SPEAK_SH" | grep_match 'kill "\$OLD_PID"' && echo "yes" || echo "no")"
 
 # Toggle waits for old process to die before proceeding
 check "toggle waits for old process to die" \
-    "yes" "$(grep -A 8 'pkill -P "\$OLD_PID"' "$SPEAK_SH" | grep -q 'sleep 0.0[1-9]\|sleep 0.1' && echo "yes" || echo "no")"
+    "yes" "$(grep -A 8 'pkill -P "\$OLD_PID"' "$SPEAK_SH" | grep_match 'sleep 0.0[1-9]\|sleep 0.1' && echo "yes" || echo "no")"
 
 # Toggle force-kills if process still alive after grace period
 check "toggle force-kills (kill -9) as fallback" \
@@ -2199,7 +2205,7 @@ check "toggle force-kills (kill -9) as fallback" \
 # Toggle only removes PID file if it still belongs to the killed process
 # (prevents race: new instance writes PID while toggle waits for old to die)
 check "toggle conditionally removes PID (checks OLD_PID)" \
-    "yes" "$(awk '/pkill -P.*OLD_PID/,/exit 0/' "$SPEAK_SH" | grep -q 'cat "\$PID_FILE".*OLD_PID' && echo "yes" || echo "no")"
+    "yes" "$(awk '/pkill -P.*OLD_PID/,/exit 0/' "$SPEAK_SH" | grep_match 'cat "\$PID_FILE".*OLD_PID' && echo "yes" || echo "no")"
 
 # PID file stores $$ (just-aloud.sh PID, not afplay PID)
 check "PID file stores \$\$ (shell PID)" \
@@ -2207,11 +2213,11 @@ check "PID file stores \$\$ (shell PID)" \
 
 # Stale PID file is cleaned up (process not running)
 check "stale PID file cleaned on dead process" \
-    "yes" "$(awk '/kill -0.*OLD_PID/,/fi/{next} /rm -f.*PID_FILE/' "$SPEAK_SH" | head -1 | grep -q 'rm' && echo "yes" || echo "no")"
+    "yes" "$(awk '/kill -0.*OLD_PID/,/fi/{next} /rm -f.*PID_FILE/' "$SPEAK_SH" | head -1 | grep_match 'rm' && echo "yes" || echo "no")"
 
 # Cleanup uses pkill -P to kill all children
 check "cleanup uses pkill -P \$\$ to kill all children" \
-    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep -q 'pkill -P \$\$' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep_match 'pkill -P \$\$' && echo "yes" || echo "no")"
 
 # _DAEMON_PID tracked in shared state (local TTS daemon requests)
 check "_DAEMON_PID initialized in shared state" \
@@ -2219,19 +2225,19 @@ check "_DAEMON_PID initialized in shared state" \
 
 # cleanup kills _DAEMON_PID's children (python3 inside subshell) then the subshell
 check "cleanup kills _DAEMON_PID children (pkill -P + kill)" \
-    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep -q 'pkill -P "\$_DAEMON_PID"' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep_match 'pkill -P "\$_DAEMON_PID"' && echo "yes" || echo "no")"
 
 # curl runs in background + wait (interruptible by SIGTERM)
 check "curl runs in background (& + wait)" \
-    "yes" "$(awk '/^run_elevenlabs_tts\(\)/,/^}/' "$SPEECH_BACKEND" | grep -q '_CURL_PID=\$!' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^run_elevenlabs_tts\(\)/,/^}/' "$SPEECH_BACKEND" | grep_match '_CURL_PID=\$!' && echo "yes" || echo "no")"
 
 # Daemon request runs in background + wait (interruptible by SIGTERM)
 check "daemon request runs in background (& + wait)" \
-    "yes" "$(awk '/^run_local_tts\(\)/,/^}/' "$SPEECH_BACKEND" | grep -q '_DAEMON_PID=\$!' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^run_local_tts\(\)/,/^}/' "$SPEECH_BACKEND" | grep_match '_DAEMON_PID=\$!' && echo "yes" || echo "no")"
 
 # Direct fallback runs in background + wait
 check "direct fallback runs in background (& + wait)" \
-    "yes" "$(awk '/^run_local_tts\(\)/,/^}/' "$SPEECH_BACKEND" | grep -q 'join_audio.*) &' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^run_local_tts\(\)/,/^}/' "$SPEECH_BACKEND" | grep_match 'join_audio.*) &' && echo "yes" || echo "no")"
 
 # Native playback has no per-request log.
 check "speech subprocess output is not retained" \
@@ -2332,11 +2338,11 @@ check "just-aloud.sh: split_sentences tries pySBD" \
 
 # Structural: regex fallback does not split on colons/semicolons
 check "just-aloud.sh: regex fallback has no colon/semicolon" \
-    "no" "$(awk '/^split_sentences/,/^}/' "$SPEAK_SH" | grep -qF '[.!?;:]' && echo "yes" || echo "no")"
+    "no" "$(awk '/^split_sentences/,/^}/' "$SPEAK_SH" | grep_match -F '[.!?;:]' && echo "yes" || echo "no")"
 
 # Structural: regex fallback protects abbreviations
 check "just-aloud.sh: regex fallback protects abbreviations" \
-    "yes" "$(awk '/^split_sentences/,/^}/' "$SPEAK_SH" | grep -q 'Mr|Mrs' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^split_sentences/,/^}/' "$SPEAK_SH" | grep_match 'Mr|Mrs' && echo "yes" || echo "no")"
 
 # Functional: test the regex fallback explicitly (force pySBD import to fail)
 _run_split_regex() {
@@ -2432,11 +2438,11 @@ section "Temp file lifecycle"
 # run_local_tts must NOT delete TMP_FILE (the pipeline loop handles cleanup
 # via _PREV_TMP_FILE — deleting here races with afplay opening the file)
 check "run_local_tts does NOT delete TMP_FILE at start" \
-    "no" "$(awk '/^run_local_tts\(\)/,/^}/' "$SPEECH_BACKEND" | head -5 | grep -q 'rm -f "\$TMP_FILE"' && echo "yes" || echo "no")"
+    "no" "$(awk '/^run_local_tts\(\)/,/^}/' "$SPEECH_BACKEND" | head -5 | grep_match 'rm -f "\$TMP_FILE"' && echo "yes" || echo "no")"
 
 # ElevenLabs: mktemp failure returns 1
 check "run_elevenlabs_tts: mktemp failure returns 1" \
-    "yes" "$(awk '/^run_elevenlabs_tts\(\)/,/^}/' "$SPEECH_BACKEND" | grep -q '\[ -z "\$TMP_FILE" \].*return 1' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^run_elevenlabs_tts\(\)/,/^}/' "$SPEECH_BACKEND" | grep_match '\[ -z "\$TMP_FILE" \].*return 1' && echo "yes" || echo "no")"
 
 # Daemon generate_audio: tmp_dir is assigned BEFORE the try block
 # (so it's in scope in the except handler)
@@ -2473,12 +2479,12 @@ check "daemon: CancelledError inherits from Exception" \
 
 # Daemon: handle_client closes connection in finally block
 check "daemon: connection closed in finally" \
-    "yes" "$(grep -A 3 'finally:' "$TTS_SERVER" | grep -q 'conn.close' && echo "yes" || echo "no")"
+    "yes" "$(grep -A 3 'finally:' "$TTS_SERVER" | grep_match 'conn.close' && echo "yes" || echo "no")"
 
 # STATUS_FILE is NOT removed in cleanup — it persists for the Swift app
 # to read the last playback timestamp. Stale data is benign (the app checks age).
 check "cleanup does NOT remove STATUS_FILE (persists for app)" \
-    "no" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep -q 'STATUS_FILE' && echo "yes" || echo "no")"
+    "no" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep_match 'STATUS_FILE' && echo "yes" || echo "no")"
 
 # ── 48. Pipeline state edge cases ────────────────────────────────
 
@@ -2486,23 +2492,23 @@ section "Pipeline state edge cases"
 
 # wait_audio is safe when PLAY_PID is empty (guarded by -n)
 check "wait_audio guards empty PLAY_PID" \
-    "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep -q '\[ -n "\$PLAY_PID" \]' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep_match '\[ -n "\$PLAY_PID" \]' && echo "yes" || echo "no")"
 
 # wait_audio clears PLAY_PID after waiting (prevents double-kill)
 check "wait_audio clears PLAY_PID" \
-    "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep -q 'PLAY_PID=""' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep_match 'PLAY_PID=""' && echo "yes" || echo "no")"
 
 # Failed playback must stop before claiming a complete recording.
 check "wait_audio reports afplay failure" \
-    "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep -q '|| playback_failed' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep_match '|| playback_failed' && echo "yes" || echo "no")"
 
 # All local chunk failures must report incompleteness, not silently skip text.
 check "local loop: reports any failed chunk" \
-    "yes" "$(awk '/^play_on_device\(\)/,/^}/' "$SPEAK_SH" | grep -q 'stopped before all text could be read' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^play_on_device\(\)/,/^}/' "$SPEAK_SH" | grep_match 'stopped before all text could be read' && echo "yes" || echo "no")"
 
 # Cloud failures break to the first- or later-chunk error handler.
 check "cloud loop: single break on TTS failure" \
-    "yes" "$(awk '/ElevenLabs.*cloud/,/done/' "$SPEAK_SH" | grep -q 'break' && echo "yes" || echo "no")"
+    "yes" "$(awk '/ElevenLabs.*cloud/,/done/' "$SPEAK_SH" | grep_match 'break' && echo "yes" || echo "no")"
 
 # Single sentence works: wait_audio after loop catches it
 check "pipeline handles single sentence (wait_audio after loop)" \
@@ -2514,7 +2520,7 @@ section "Cloud TTS failure modes"
 
 # curl has --max-time timeout
 check "curl has --max-time for timeout protection" \
-    "yes" "$(awk '/^run_elevenlabs_tts/,/^}/' "$SPEECH_BACKEND" | grep -q 'max-time' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^run_elevenlabs_tts/,/^}/' "$SPEECH_BACKEND" | grep_match 'max-time' && echo "yes" || echo "no")"
 
 # Both first- and later-chunk failures must show a dialog.
 check "cloud TTS HTTP error: shows dialogs for first and later chunks" \
