@@ -100,6 +100,39 @@ private struct PlayItem {
     let pauseMs: Int
 }
 
+private struct StreamRenderWatchdog {
+    enum Outcome {
+        case finished
+        case stalled
+    }
+
+    private var furthestFrame: AVAudioFramePosition?
+    private var lastProgress: TimeInterval?
+    private var reachedTail: TimeInterval?
+
+    mutating func noteCompletion(at time: TimeInterval) {
+        lastProgress = time
+    }
+
+    mutating func check(frame: AVAudioFramePosition, at time: TimeInterval,
+                        renderedTail: Bool, outputLatency: TimeInterval) -> Outcome? {
+        if furthestFrame.map({ frame > $0 }) ?? true {
+            furthestFrame = frame
+            lastProgress = time
+        }
+        if renderedTail {
+            if reachedTail == nil { reachedTail = time }
+            // Give already-rendered samples time to leave the device before
+            // treating a missing final callback as a completed sentence.
+            if let reachedTail, time - reachedTail >= outputLatency + 0.25 { return .finished }
+        } else {
+            reachedTail = nil
+        }
+        if let lastProgress, time - lastProgress >= max(5, outputLatency + 2) { return .stalled }
+        return nil
+    }
+}
+
 class QueuePlayer: NSObject {
     private var queue: [PlayItem] = []
     private var engine: AVAudioEngine?
@@ -118,6 +151,7 @@ class QueuePlayer: NSObject {
     private var streamPendingBuffers = 0
     private var streamPendingFrames: AVAudioFramePosition = 0
     private var streamPlayerStarted = false
+    private var streamWatchdog = StreamRenderWatchdog()
     private var streamHandle: FileHandle?
     private let streamSampleRate = 24_000.0
 
@@ -201,11 +235,15 @@ class QueuePlayer: NSObject {
         streamPendingBuffers = 0
         streamPendingFrames = 0
         streamPlayerStarted = false
+        streamWatchdog = StreamRenderWatchdog()
         guard !queue.isEmpty else {
-            engine?.stop()
-            engine = nil
-            playerNode = nil
-            timePitch = nil
+            if !usesStreamGraph || !stdinOpen {
+                engine?.stop()
+                engine = nil
+                playerNode = nil
+                timePitch = nil
+                usesStreamGraph = false
+            }
             current = nil
             playing = false
             // Preserve an explicit pause while waiting for the next sentence.
@@ -236,7 +274,11 @@ class QueuePlayer: NSObject {
         }
     }
 
+    private var usesStreamGraph = false
+
     private func play(_ item: PlayItem) {
+        engine?.stop()
+        usesStreamGraph = false
         guard let file = item.file else { queueFailure("missing generated audio") }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
@@ -291,12 +333,19 @@ class QueuePlayer: NSObject {
 
     private func finishCurrent(token: Int) {
         guard token == playbackToken else { return }
+        // Stopping the node can deliver callbacks for buffers that belonged
+        // to this sentence even after the next sentence has been queued.
+        playbackToken += 1
         writePlaybackState("idle")
         streamTimer?.invalidate()
         streamTimer = nil
         try? streamHandle?.close()
         streamHandle = nil
-        engine?.stop()
+        if usesStreamGraph {
+            playerNode?.stop()
+        } else {
+            engine?.stop()
+        }
         print("DONE")
         fflush(stdout)
         playNext()
@@ -317,6 +366,7 @@ class QueuePlayer: NSObject {
             paused = shouldPause
             return
         }
+        if paused != shouldPause { streamWatchdog = StreamRenderWatchdog() }
         if shouldPause && !paused {
             playerNode?.pause()
             paused = true
@@ -346,6 +396,7 @@ class QueuePlayer: NSObject {
             streamPendingBuffers = 0
             streamPendingFrames = 0
             streamPlayerStarted = false
+            streamWatchdog = StreamRenderWatchdog()
             streamTrace("seek frame=\(target) received=\(received) paused=\(paused)")
             pumpStream(item)
             return
@@ -372,19 +423,24 @@ class QueuePlayer: NSObject {
     }
 
     private func playStream(_ item: PlayItem) {
-        let engine = AVAudioEngine()
-        let player = AVAudioPlayerNode()
-        let pitch = AVAudioUnitTimePitch()
-        let format = AVAudioFormat(standardFormatWithSampleRate: streamSampleRate, channels: 1)!
-        pitch.rate = item.rate
-        pitch.pitch = 0
-        engine.attach(player)
-        engine.attach(pitch)
-        engine.connect(player, to: pitch, format: format)
-        engine.connect(pitch, to: engine.mainMixerNode, format: format)
-        self.engine = engine
-        self.playerNode = player
-        self.timePitch = pitch
+        // All cloud PCM sentences share one format. Keep the output engine
+        // active across sentence boundaries and reset only the source timeline.
+        if !usesStreamGraph {
+            let engine = AVAudioEngine()
+            let player = AVAudioPlayerNode()
+            let pitch = AVAudioUnitTimePitch()
+            let format = AVAudioFormat(standardFormatWithSampleRate: streamSampleRate, channels: 1)!
+            engine.attach(player)
+            engine.attach(pitch)
+            engine.connect(player, to: pitch, format: format)
+            engine.connect(pitch, to: engine.mainMixerNode, format: format)
+            self.engine = engine
+            playerNode = player
+            timePitch = pitch
+            usesStreamGraph = true
+            streamTrace("graph configured")
+        }
+        timePitch?.rate = item.rate
         streamReadFrame = 0
         scheduledStartFrame = 0
         streamPendingBuffers = 0
@@ -463,12 +519,14 @@ class QueuePlayer: NSObject {
                     guard let self, token == self.playbackToken else { return }
                     self.streamPendingBuffers -= 1
                     self.streamPendingFrames -= AVAudioFramePosition(count)
+                    self.streamWatchdog.noteCompletion(at: ProcessInfo.processInfo.systemUptime)
                     if self.streamPendingBuffers == 0 {
                         // Reset the node timeline across an underrun so source
                         // positions never advance through missing network audio.
                         self.playerNode?.stop()
                         self.scheduledStartFrame = self.streamReadFrame
                         self.streamPlayerStarted = false
+                        self.streamWatchdog = StreamRenderWatchdog()
                         self.writeStreamWaitingState()
                     }
                     self.pumpStream(item)
@@ -486,6 +544,24 @@ class QueuePlayer: NSObject {
         if terminal == "OK" && streamPendingBuffers == 0 && streamReadFrame >= availableFrames {
             streamTrace("complete frame=\(streamReadFrame)")
             finishCurrent(token: playbackToken)
+            return
+        }
+        // A device or graph transition can leave buffers queued with no
+        // callback. Do not treat a network gap or user pause as stalled audio.
+        if !paused && streamPlayerStarted && streamPendingBuffers > 0 {
+            let frame = currentSourceFrame()
+            let renderedTail = terminal == "OK" && frame >= availableFrames
+                && engine?.isRunning == true && playerNode?.isPlaying == true
+            switch streamWatchdog.check(frame: frame, at: ProcessInfo.processInfo.systemUptime,
+                                        renderedTail: renderedTail, outputLatency: outputLatency) {
+            case .finished:
+                streamTrace("complete frame=\(frame) confirmed by render position")
+                finishCurrent(token: playbackToken)
+            case .stalled:
+                queueFailure("audio output stopped progressing")
+            case nil:
+                break
+            }
         }
     }
 

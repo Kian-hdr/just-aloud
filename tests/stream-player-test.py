@@ -190,7 +190,7 @@ with tempfile.TemporaryDirectory(prefix='just-aloud-stream-') as directory:
             process.wait(timeout=3)
 
     # Pausing in the gap between sentences applies to the next streamed item.
-    process, raw = launch('before-gap.pcm')
+    process, raw = launch('before-gap.pcm', rate=2.75)
     try:
         raw.write_bytes(b'\0\0' * 2_400)
         Path(str(raw) + '.ready').write_text('OK\n')
@@ -202,7 +202,7 @@ with tempfile.TemporaryDirectory(prefix='just-aloud-stream-') as directory:
         raw.write_bytes(b'\0\0' * 2_400)
         Path(str(raw) + '.ready').write_text('OK\n')
         Path(str(raw) + '.done').write_text('OK\n')
-        process.stdin.write(f'{raw}\t0\t20\t20\t{root / "status"}\t0\t1\tpcm-stream\n')
+        process.stdin.write(f'{raw}\t0\t20\t20\t{root / "status"}\t10\t2.75\tpcm-stream\n')
         process.stdin.flush()
         check(line(process) == '0.000', 'next stream acknowledges while paused')
         wait_until(lambda: state_is('paused'), 'pause between sentences persists into next stream')
@@ -211,6 +211,10 @@ with tempfile.TemporaryDirectory(prefix='just-aloud-stream-') as directory:
         check(line(process) == 'DONE', 'next sentence resumes with same controls')
         process.stdin.close()
         check(process.wait(timeout=3) == 0, 'multi-sentence stream exits cleanly')
+        trace = process.trace_path.read_text()
+        check(trace.count('STREAM graph configured') == 1,
+              '2.75× sentences with a 10 ms pause reuse the output engine')
+        check(trace.count('rate=2.75') == 2, 'both sentences retain fast playback')
     finally:
         if process.poll() is None:
             process.terminate()

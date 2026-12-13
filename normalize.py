@@ -1210,7 +1210,8 @@ def _phaseD(t):
 # ── Main pipeline ────────────────────────────────────────────────
 
 t = sys.stdin.read()
-
+# Text repair expands PDF ligatures, so detect these source markers first.
+has_pdf_artifacts = any(c in t for c in '\ufb00\ufb01\ufb02\ufb03\ufb04\u00ad')
 t = ftfy.fix_text(t)
 
 # Source detection.
@@ -1218,7 +1219,7 @@ if _is_latex(t):
     frontend = 'latex'
 elif _is_markdown(t):
     frontend = 'markdown'
-elif any(c in t for c in '\ufb00\ufb01\ufb02\ufb03\ufb04\u00ad'):
+elif has_pdf_artifacts:
     frontend = 'pdf'
 else:
     frontend = 'plain'

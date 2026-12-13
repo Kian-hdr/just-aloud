@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared synthesis implementation for the menu-bar app and local agent connector.
+# Speech synthesis for the menu-bar app.
 # Source only: caller owns settings, validation, output lifecycle and cancellation.
 
 start_tts_daemon() {
@@ -160,6 +160,50 @@ run_local_tts() {
     [ -s "$TMP_FILE" ]
 }
 
+resolve_macos_voice() {
+    _MACOS_RESOLVED_VOICE="$MACOS_VOICE"
+    if [ -n "$_MACOS_RESOLVED_VOICE" ] || [ -z "$JUST_ALOUD_LANGUAGE" ]; then
+        return 0
+    fi
+    # Query the installed registry only once per run. Prefer familiar system
+    # voices and preserve the complete display name, including variant suffixes.
+    local native_say="${JUST_ALOUD_SAY_BIN:-/usr/bin/say}"
+    _MACOS_RESOLVED_VOICE=$("$native_say" -v '?' 2>/dev/null | LC_ALL=C awk -v language="$JUST_ALOUD_LANGUAGE" '
+        match($0, /[[:space:]][a-z][a-z]_[A-Z][A-Z][[:space:]]+#/) {
+            if (substr($0, RSTART + 1, 2) != language) next
+            voice = substr($0, 1, RSTART - 1)
+            sub(/[[:space:]]+$/, "", voice)
+            if (first == "") first = voice
+            if ((language == "en" && voice == "Samantha") ||
+                (language == "de" && voice ~ /^Anna([[:space:]]|$)/)) {
+                print voice
+                found = 1
+                exit
+            }
+        }
+        END { if (!found && first != "") print first }
+    ')
+    [ -n "$_MACOS_RESOLVED_VOICE" ] || [ "$SPEECH_LANGUAGE" = "auto" ]
+}
+
+run_macos_tts() {
+    local native_say="${JUST_ALOUD_SAY_BIN:-/usr/bin/say}"
+    TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp/}just_aloud_tts_XXXXXXXXXX") || return 1
+    TMP_FILE="$TMP_DIR/just-aloud.wav"
+    local voice_args=()
+    if [ -n "$_MACOS_RESOLVED_VOICE" ]; then voice_args=(-v "$_MACOS_RESOLVED_VOICE"); fi
+    # Keep selected text out of process arguments and use the normal playback
+    # queue for pause, seek, speed and optional export.
+    "$native_say" "${voice_args[@]}" -o "$TMP_FILE" --file-format=WAVE \
+        --data-format=LEI16@24000 -f - <<< "$TEXT" > /dev/null 2>&1 &
+    _DAEMON_PID=$!
+    local say_exit
+    wait "$_DAEMON_PID"
+    say_exit=$?
+    _DAEMON_PID=""
+    [ "$say_exit" -eq 0 ] && [ -s "$TMP_FILE" ]
+}
+
 json_encode() {
     local s="$1"
     s="${s//\\/\\\\}"
@@ -170,11 +214,12 @@ json_encode() {
     printf '"%s"' "$s"
 }
 
-# Mark audio safe to decode only after a complete successful audio response.
+# Wait for accepted response headers and the first complete audio frame.
 # A single watcher process avoids spawning a header parser for every network tick.
 watch_stream_headers() {
-    /usr/bin/perl -MTime::HiRes=sleep -e '
-        my ($raw) = @ARGV;
+    /usr/bin/perl -MTime::HiRes=sleep,time -e '
+        my ($raw, $curl_pid, $startup_limit) = @ARGV;
+        my $deadline = time + $startup_limit;
         while (1) {
             my $headers = "";
             if (open my $fh, "<", "$raw.headers") { local $/; $headers = <$fh>; close $fh; }
@@ -182,18 +227,29 @@ watch_stream_headers() {
             my @blocks = $headers =~ /(^HTTP\/[^\n]+\n(?:[^\n]+\n)*\n)/mg;
             if (@blocks) {
                 my $last = $blocks[-1];
-                if ($last =~ m{^HTTP/\S+ 200(?: |\n)} &&
-                    $last =~ m{^content-type:\s*(?:audio/[^\s;]+|application/octet-stream)(?:[;\s]|$)}im) {
-                    open my $ready, ">", "$raw.ready.tmp" or exit 1;
-                    print $ready "OK\n"; close $ready;
-                    rename "$raw.ready.tmp", "$raw.ready" or exit 1;
-                    exit 0;
+                if ($last =~ m{^HTTP/\S+ (\d{3})(?: |\n)}) {
+                    my $status = $1;
+                    if ($status == 200 &&
+                        $last =~ m{^content-type:\s*(?:audio/[^\s;]+|application/octet-stream)(?:[;\s]|$)}im) {
+                        # File tests use cached metadata after the first check.
+                        # Refresh it explicitly on every poll while curl writes.
+                        my @raw_stat = stat $raw;
+                        if (@raw_stat && $raw_stat[7] >= 2) {
+                            open my $ready, ">", "$raw.ready.tmp" or exit 1;
+                            print $ready "OK\n"; close $ready;
+                            rename "$raw.ready.tmp", "$raw.ready" or exit 1;
+                            exit 0;
+                        }
+                    } elsif ($status >= 200) {
+                        exit 1;
+                    }
                 }
             }
-            exit 1 if -e "$raw.finished";
+            exit 1 unless kill 0, $curl_pid;
+            exit 2 if $startup_limit && time >= $deadline;
             sleep 0.01;
         }
-    ' "$1"
+    ' "$1" "$2" "$3"
 }
 
 run_elevenlabs_tts() {
@@ -258,6 +314,7 @@ run_elevenlabs_tts() {
         stream_args=(--no-buffer --suppress-connect-headers -D "${TMP_FILE}.headers")
     fi
     curl -s -w "%{http_code}" "${stream_args[@]}" \
+        --connect-timeout "${JUST_ALOUD_CONNECT_TIMEOUT:-3}" \
         --max-time "${JUST_ALOUD_REQUEST_TIMEOUT:-30}" \
         -o "$TMP_FILE" \
         -X POST \
@@ -276,11 +333,25 @@ run_elevenlabs_tts() {
             }
         }" > "$code_file" &
     _CURL_PID=$!
+    local headers_ok=1
     if $streaming; then
-        watch_stream_headers "$TMP_FILE" &
+        # Automatic only: put a deadline on first audio when a fallback is
+        # available. Once audio has started, let the stream finish normally.
+        local startup_limit=0 watcher_status=0
+        if $_FIRST && [ "$TTS_BACKEND" = "auto" ] && [ "$FALLBACK_ENGINE" != "none" ]; then
+            startup_limit=$(_validate_num STARTUP_TIMEOUT "${JUST_ALOUD_STARTUP_TIMEOUT:-6}" "6")
+        fi
+        watch_stream_headers "$TMP_FILE" "$_CURL_PID" "$startup_limit" &
         _STREAM_WATCH_PID=$!
-        # Queue the growing file now, before waiting for synthesis to finish.
-        elevenlabs_stream_started
+        wait "$_STREAM_WATCH_PID" 2>/dev/null || watcher_status=$?
+        _STREAM_WATCH_PID=""
+        case "$watcher_status" in
+            0) headers_ok=0 ;;
+            2) kill "$_CURL_PID" 2>/dev/null || true ;;
+        esac
+        # Only accepted audio reaches the player. A rejected first request
+        # must keep the normal credential, quota and local-fallback handling.
+        [ "$headers_ok" -ne 0 ] || elevenlabs_stream_started
     fi
     wait "$_CURL_PID" 2>/dev/null
     CURL_EXIT=$?
@@ -296,12 +367,6 @@ run_elevenlabs_tts() {
             bytes=$(stat -f%z "$TMP_FILE")
             [ $((bytes % 2)) -ne 0 ] || result=OK
         fi
-        # Let the header watcher finish before publishing successful completion;
-        # a player must never see OK completion before the response was accepted.
-        touch "${TMP_FILE}.finished"
-        wait "$_STREAM_WATCH_PID" 2>/dev/null
-        local headers_ok=$?
-        _STREAM_WATCH_PID=""
         [ "$headers_ok" -eq 0 ] || result=ERROR
         # Archive a standard WAV after download, without delaying first playback.
         # Publish terminal OK only after conversion also succeeds, so a failed

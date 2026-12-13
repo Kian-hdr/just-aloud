@@ -53,7 +53,7 @@ else:
            'PATH': str(bin_dir) + ':/usr/bin:/bin', 'VENV_PYTHON': sys.executable,
            'ELEVENLABS_API_KEY': 'test-placeholder', 'ELEVENLABS_VOICE_ID': 'test-voice',
            'TTS_BACKEND': 'elevenlabs', 'JUST_ALOUD_MUTE_CHECKED': '1',
-           'JUST_ALOUD_DISABLE_RECORDING': '0', 'JUST_ALOUD_RECORDING_ROOT': str(recordings),
+           'JUST_ALOUD_DISABLE_RECORDING': '0', 'JUST_ALOUD_DISABLE_STREAMING': '1', 'JUST_ALOUD_RECORDING_ROOT': str(recordings),
            'TEST_EXPORT_HELPER': str(helper), 'TEST_AUDIO': str(fixture),
            'TEST_REQUEST_LOG': str(log), 'PLAYBACK_SPEED': '1.5', 'SENTENCE_PAUSE': '250'}
     def generate(mode='ok', **extra):

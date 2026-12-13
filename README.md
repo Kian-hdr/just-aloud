@@ -10,7 +10,7 @@ private multi-voice library.
 
 > **Independent and unofficial.** Just Aloud is based on
 > [Speak11](https://github.com/smcantab/speak11), originally created by Stefano
-> Martiniani. It is maintained by Kian Konrad Tajbakhsh and is not affiliated
+> Martiniani. It is maintained by Kian Konrad and is not affiliated
 > with or endorsed by Speak11 or ElevenLabs.
 
 | Dark appearance | Light appearance |
@@ -59,8 +59,7 @@ unread words cannot be skipped while the full duration is still unknown.
 
 The complete received audio is retained privately for WAV export. Failed or
 cancelled streams do not replace the previous complete recording. Streaming uses
-24 kHz mono PCM; local synthesis and the narration connector retain their existing
-paths. An older audio helper falls back to buffered playback.
+24 kHz mono PCM; local synthesis uses the installed Kokoro runtime. An older audio helper falls back to buffered playback.
 
 ### Download a recording
 
@@ -69,38 +68,30 @@ to Downloads, preserving the recorded playback speed and sentence pauses.
 If generation is still running, the download waits for the full recording.
 Manual pauses, seeking, and replaying are not added to the exported audio.
 An interrupted or failed generation does not replace the previous complete
-recording. You can listen first and download afterward, until you quit the app.
+recording. The most recent completed recording is available for one hour after playback or until you quit the app. Downloads are permanent copies.
 
 ### Menu layout
 
 Playback controls stay at the top, followed by Voice, Speed, and Sentence Pause.
-Credit usage remains visible directly above **Settings**, for example:
-`Credits: 12,450 / 30,000 used · 41.5%`. It displays used credits, not the
-remaining balance, and calculates the percentage from the reported allowance.
-Large balances use compact values such as `5.41M / 33.10M` to preserve the
-menu's original width. Hover over the row for exact numbers; VoiceOver also reads
-the exact balance. The percentage always uses the full, unrounded values.
-The last successful balance is cached for the app session and shown immediately
-when reopening the menu. A background refresh runs on each open and after speech
-generation finishes. Failed refreshes retain that balance with a **stale** label;
-without a balance, the row says **Credits unavailable**. A missing or zero
-allowance shows **N/A** for the percentage.
+A meter above **Settings** shows the share of your ElevenLabs allowance left,
+along with the remaining and total credits. Hover for the exact balance and
+refresh time. If a refresh fails, the last verified balance is marked **Last
+known**. With no verified balance, the row shows the current status.
 
 Usage refreshes only read ElevenLabs'
 [subscription endpoint](https://elevenlabs.io/docs/api-reference/user/subscription/get/).
 They never generate speech or make additional TTS requests. The ElevenLabs
 balance remains accessible even when the local speech engine is selected.
 
-**Settings** contains Speech Engine, Model, Stability, Similarity, API Key,
-and Open at Login, without an extra advanced-settings submenu.
-ElevenLabs-only settings are hidden when using the local engine.
-
-**AI Connector** in Settings explains how local AI assistants can search voices,
-create narration and previews, save delivery presets, track/cancel jobs, and
-export completed WAV audio. Install the optional connector from the app and copy
-its stdio setup instructions. Python 3.9+ is required; a developer checkout and
-Xcode are not required for a bundled app. See [connector setup and limits](agent/README.md).
-The connector is included in the 1.1.0 release.
+**Settings** groups language, playback, and offline fallback under **Speech**,
+voice and model choices under **Voices**, shortcuts under **Keyboard**, and
+account and startup controls under **General**. Automatic speech uses the selected offline engine when ElevenLabs
+is unavailable before playback starts. Built-in macOS voices need no separate
+model installation. Select Kokoro if it is installed, or choose None to
+disable automatic fallback. Choose
+**Change shortcut** to record a key or key combination, or **Restore default**
+to bring back Right Shift and Option–Shift–/. The app uses macOS Accessibility
+and does not need Karabiner.
 
 Existing Style and Speaker Boost preferences are preserved even though they
 no longer have main-menu controls. Unsupported model options are not sent.
@@ -232,12 +223,6 @@ For a source installation, `uninstall.command` performs a full cleanup. It remov
 Quick Action, config, runtime data, Keychain item, login item, and Accessibility
 entry. Speak11 installations and data are not targeted.
 
-## Local AI agent connector
-
-Generate narration, search voices, save presets and export audio through a local
-stdio MCP server backed by the same speech helpers as the app. See
-[installation, tools and agent examples](agent/README.md). No release is required.
-
 ## Development
 
 ```bash
@@ -270,7 +255,7 @@ Launchpad, and About can select the Aqua, Dark Aqua, or tintable rendition.
 - [`CHANGES.md`](CHANGES.md): downstream changes from Speak11 `v1.1.0`
 
 The Just Aloud name, icon, menu-bar artwork, and original brand artwork are
-© 2026 Kian Konrad Tajbakhsh, all rights reserved. Source code remains under The
+© 2026 Kian Konrad, all rights reserved. Source code remains under The
 Unlicense; dependencies remain under their respective licenses.
 
 OpenAI Codex assisted with parts of the downstream implementation, testing,

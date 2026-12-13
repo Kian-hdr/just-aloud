@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.1
+
+- Reuse the cloud audio engine between sentences.
+- Show remaining ElevenLabs credits with a balance meter and refresh status.
+- Expire unexported recordings after one hour and bound local diagnostic logs.
+- Add built-in macOS speech and configurable offline fallback.
+- Use four native Settings tabs with visible choices, inline custom voice entry,
+  bounded resizing, and app restart and quit actions.
+- Add native shortcut recording and single- or double-press activation.
+- Read Keychain in the background and remove the local agent connector.
+
 ## 1.0.0 (build 3)
 
 - First stable Just Aloud re-release, with universal macOS executables and a

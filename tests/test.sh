@@ -329,11 +329,11 @@ check "live PID → stops playback" \
 
 rm -rf "$TMPDIR_T"
 
-# ── 6. No key + no local → failure ───────────────────────────────
+# ── 6. No key + no fallback → failure ───────────────────────────────
 
-section "No key + no local → failure"
+section "No key + no fallback → failure"
 
-# Auto with no API key degrades to local. If local TTS also fails → exit 1.
+# With no API key and no selected fallback, Automatic must show a setup error.
 _STUBS=$(mktemp -d)
 printf '#!/bin/bash\nexit 1\n' > "$_STUBS/security"   # no Keychain entry
 printf '#!/bin/bash\nexit 0\n' > "$_STUBS/osascript"  # suppress dialogs
@@ -342,8 +342,8 @@ printf '#!/bin/bash\nexit 0\n' > "$_STUBS/curl"       # must never be reached
 printf '#!/bin/bash\nexit 1\n' > "$_STUBS/python3"
 chmod +x "$_STUBS/security" "$_STUBS/osascript" "$_STUBS/curl" "$_STUBS/python3"
 
-check_exit "auto + no API key + no local TTS → exits 1" 1 \
-    bash -c 'echo "hello world" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" ELEVENLABS_API_KEY="" TTS_BACKEND=auto JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
+check_exit "auto + no API key + no fallback → exits 1" 1 \
+    bash -c 'echo "hello world" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" ELEVENLABS_API_KEY="" TTS_BACKEND=auto FALLBACK_ENGINE=none JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
 
 rm -rf "$_STUBS"
 
@@ -421,7 +421,7 @@ check "Swift: manageAPIKey method exists" \
 check "Swift: effective playback speed is persisted" \
     "yes" "$(awk '/func setEffectiveSpeed/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'playbackSpeed' && echo "yes" || echo "no")"
 check "Swift: cloud voice selection calls scheduleRespeak" \
-    "yes" "$(awk '/func pickCloudVoice/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'scheduleRespeak' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func selectCloudVoice/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'scheduleRespeak' && echo "yes" || echo "no")"
 
 # ── 11. Swift compile (slow ~15s) ────────────────────────────────
 
@@ -589,7 +589,7 @@ _STUBS=$(mktemp -d)
 _LOG="$_STUBS/osascript.log"
 printf '#!/bin/bash\necho "fake-key"\n' > "$_STUBS/security"
 
-# osascript: log dialog calls, return "Not Now" (user declines local install)
+# osascript: log dialog calls, return without changing backends
 cat > "$_STUBS/osascript" << STUB
 #!/bin/bash
 case "\$*" in *"volume settings"*) echo "false"; exit 0;; esac
@@ -615,11 +615,8 @@ chmod +x "$_STUBS"/*
 
 bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=elevenlabs TTS_BACKENDS_INSTALLED=elevenlabs JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"' >/dev/null 2>&1 || true
 
-# The 429 handler should show a special dialog offering to install local TTS,
-# not just the generic error dialog (which also happens to contain "quota" from
-# the response body).  Check for the specific "Install Local TTS" button text.
-check "HTTP 429 → quota dialog offers local TTS install" \
-    "yes" "$(grep -qi 'Install Local TTS' "$_LOG" 2>/dev/null && echo "yes" || echo "no")"
+check "HTTP 429 → explicit cloud reports the rate limit" \
+    "yes" "$(grep -q 'ElevenLabs limited this request' "$_LOG" 2>/dev/null && echo "yes" || echo "no")"
 
 # Non-429 errors should NOT mention quota
 > "$_LOG"   # clear log
@@ -728,7 +725,7 @@ chmod +x "$_STUBS"/*
 # Test: 429 + both installed → silent fallback to local (no dialog)
 rm -f "$_MARKERS/mlx_fallback_called" "$_LOG"
 check_exit "429 + both installed → exits 0 (silent fallback)" 0 \
-    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto TTS_BACKENDS_INSTALLED=both JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
+    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto FALLBACK_ENGINE=kokoro JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
 check "429 + both → local TTS called as fallback" \
     "yes" "$([ -f "$_MARKERS/mlx_fallback_called" ] && echo "yes" || echo "no")"
 check "429 + both → no dialog shown (silent)" \
@@ -740,7 +737,7 @@ printf '#!/bin/bash\nexit 7\n' > "$_STUBS/curl"   # exit 7 = connection refused
 chmod +x "$_STUBS/curl"
 
 check_exit "network failure + both installed → exits 0 (silent fallback)" 0 \
-    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto TTS_BACKENDS_INSTALLED=both JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
+    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto FALLBACK_ENGINE=kokoro JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
 check "network failure + both → local TTS called as fallback" \
     "yes" "$([ -f "$_MARKERS/mlx_fallback_called" ] && echo "yes" || echo "no")"
 
@@ -771,7 +768,7 @@ CURLSTUB
 chmod +x "$_STUBS/curl"
 
 check_exit "429 + both + local fails → exits 1" 1 \
-    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto TTS_BACKENDS_INSTALLED=both JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
+    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto FALLBACK_ENGINE=kokoro JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
 check "429 + both + local fails → error dialog shown" \
     "yes" "$([ -s "$_LOG" ] && echo "yes" || echo "no")"
 
@@ -781,14 +778,14 @@ printf '#!/bin/bash\nexit 7\n' > "$_STUBS/curl"
 chmod +x "$_STUBS/curl"
 
 check_exit "network failure + both + local fails → exits 1" 1 \
-    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto TTS_BACKENDS_INSTALLED=both JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
+    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto FALLBACK_ENGINE=kokoro JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
 check "network failure + both + local fails → error dialog shown" \
     "yes" "$([ -s "$_LOG" ] && echo "yes" || echo "no")"
 
 # Test: network failure + elevenlabs only → error dialog, not fallback
 rm -f "$_MARKERS/mlx_fallback_called" "$_LOG"
 check_exit "network failure + elevenlabs only → exits 1" 1 \
-    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto TTS_BACKENDS_INSTALLED=elevenlabs JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
+    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto FALLBACK_ENGINE=none JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
 check "network failure + elevenlabs only → error dialog shown" \
     "yes" "$([ -s "$_LOG" ] && echo "yes" || echo "no")"
 check "network failure + elevenlabs only → no fallback to local" \
@@ -987,7 +984,7 @@ check "auto + API key → mlx_audio NOT called" \
 rm -f "$_MARKERS/curl_called" "$_MARKERS/mlx_called"
 printf '#!/bin/bash\nexit 1\n' > "$_STUBS/security"
 chmod +x "$_STUBS/security"
-bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto ELEVENLABS_API_KEY="" JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"' >/dev/null 2>&1 || true
+bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto FALLBACK_ENGINE=kokoro ELEVENLABS_API_KEY="" JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"' >/dev/null 2>&1 || true
 check "auto + no API key → curl NOT called" \
     "no" "$([ -f "$_MARKERS/curl_called" ] && echo "yes" || echo "no")"
 check "auto + no API key → mlx_audio called (local)" \
@@ -996,13 +993,13 @@ check "auto + no API key → mlx_audio called (local)" \
 # Test: auto + no API key → exits 0 (no error dialog)
 rm -f "$_MARKERS/curl_called" "$_MARKERS/mlx_called"
 check_exit "auto + no API key → exits 0 (silent local)" 0 \
-    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto ELEVENLABS_API_KEY="" JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
+    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto FALLBACK_ENGINE=kokoro ELEVENLABS_API_KEY="" JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
 
 rm -rf "$_STUBS"
 
-# ── 21. TTS_BACKEND=auto fallback on failure ─────────────────────
+# ── 21. TTS_BACKEND=auto FALLBACK_ENGINE=kokoro fallback on failure ─────────────────────
 
-section "TTS_BACKEND=auto fallback on failure"
+section "TTS_BACKEND=auto FALLBACK_ENGINE=kokoro fallback on failure"
 
 _STUBS=$(mktemp -d)
 _MARKERS="$_STUBS/markers"
@@ -1042,7 +1039,7 @@ chmod +x "$_STUBS"/*
 
 rm -f "$_MARKERS/mlx_fallback_called" "$_LOG"
 check_exit "auto + network failure → exits 0 (falls back)" 0 \
-    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
+    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto FALLBACK_ENGINE=kokoro JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
 check "auto + network failure → local TTS called" \
     "yes" "$([ -f "$_MARKERS/mlx_fallback_called" ] && echo "yes" || echo "no")"
 check "auto + network failure → no dialog (silent)" \
@@ -1062,7 +1059,7 @@ CURLSTUB
 chmod +x "$_STUBS/curl"
 
 check_exit "auto + 429 → exits 0 (falls back)" 0 \
-    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
+    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=auto FALLBACK_ENGINE=kokoro JUST_ALOUD_MUTE_CHECKED=1 JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
 check "auto + 429 → local TTS called" \
     "yes" "$([ -f "$_MARKERS/mlx_fallback_called" ] && echo "yes" || echo "no")"
 
@@ -1127,14 +1124,11 @@ rm -rf "$_STUBS" "$_TESTTMP"
 
 section "Swift auto backend + credits structure"
 
-check "Swift: buildBackendItems includes Auto" \
-    "yes" "$(grep -q '"Auto"' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
+check "Swift: Speech Settings offers the Automatic engine" \
+    "yes" "$(grep -q 'Text("Automatic").tag("auto")' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
-check "Swift: backend item uses repr auto" \
-    "yes" "$(grep -q '"auto"' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
-
-check "Swift: API Key remains in conditional ElevenLabs Settings" \
-    "yes" "$(awk '/private func buildSettingsItems/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'if showEl' && awk '/private func buildSettingsItems/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'let apiItem' && echo "yes" || echo "no")"
+check "Swift: General Settings manages the ElevenLabs key" \
+    "yes" "$(grep -q 'Button("Manage…", action: presentation.manageKey)' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "Swift: fetchCredits method exists" \
     "yes" "$(grep -q 'func fetchCredits' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
@@ -1199,13 +1193,21 @@ check "runSpeak: normal completion (waitUntilExit) clears flag" \
 # Every assignment to isSpeakingFlag must be between
 # speakLock.lock() and speakLock.unlock().
 # Extract lines that write to the flag and verify each has a
-# preceding lock and subsequent unlock.
+# preceding lock and subsequent unlock. Isolated fixtures set the flag
+# directly, so only inspect code compiled into the production app.
+# Ignore inline unlocks on paths that return or complete a throwing launch:
+# the following source lines are reached through a different, still locked path.
+_RUNTIME_FLAG_SOURCE=$(awk '
+    /^[[:space:]]*#if TESTING[[:space:]]*$/ { testing=1; next }
+    /^[[:space:]]*#(else|endif)[[:space:]]*$/ { testing=0 }
+    !testing { print }
+' "$SETTINGS_SWIFT")
 _UNGUARDED=$(awk '
     /speakLock\.lock/   { locked=1 }
-    /speakLock\.unlock/ { locked=0 }
+    /^[[:space:]]*(self\.)?speakLock\.unlock\(\)/ { locked=0 }
     /isSpeakingFlag =/ && !/var isSpeakingFlag/ && !locked { count++ }
     END { print count+0 }
-' "$SETTINGS_SWIFT")
+' <<< "$_RUNTIME_FLAG_SOURCE")
 
 check "isSpeakingFlag: all writes are under speakLock (0 unguarded)" \
     "0" "$_UNGUARDED"
@@ -1215,10 +1217,10 @@ check "isSpeakingFlag: all writes are under speakLock (0 unguarded)" \
 # every read (let x = isSpeakingFlag) is also guarded.
 _UNGUARDED_READ=$(awk '
     /speakLock\.lock/   { locked=1 }
-    /speakLock\.unlock/ { locked=0 }
+    /^[[:space:]]*(self\.)?speakLock\.unlock\(\)/ { locked=0 }
     /= isSpeakingFlag/ && !locked { count++ }
     END { print count+0 }
-' "$SETTINGS_SWIFT")
+' <<< "$_RUNTIME_FLAG_SOURCE")
 
 check "isSpeakingFlag: all reads are under speakLock (0 unguarded)" \
     "0" "$_UNGUARDED_READ"
@@ -1266,14 +1268,14 @@ check "handleHotkey: reads isSpeakingFlag before branching" \
 # number of writes found inside lock regions.
 # Exclude the property declaration (var isSpeakingFlag = false) — that's
 # an initializer, not a runtime mutation.
-_TOTAL_WRITES=$(grep 'isSpeakingFlag =' "$SETTINGS_SWIFT" \
+_TOTAL_WRITES=$(grep 'isSpeakingFlag =' <<< "$_RUNTIME_FLAG_SOURCE" \
     | grep -vc 'var isSpeakingFlag')
 _LOCKED_WRITES=$(awk '
     /speakLock\.lock/   { locked=1 }
-    /speakLock\.unlock/ { locked=0 }
+    /^[[:space:]]*(self\.)?speakLock\.unlock\(\)/ { locked=0 }
     /isSpeakingFlag =/ && !/var isSpeakingFlag/ && locked { count++ }
     END { print count+0 }
-' "$SETTINGS_SWIFT")
+' <<< "$_RUNTIME_FLAG_SOURCE")
 
 check "isSpeakingFlag: total runtime writes == locked writes ($_TOTAL_WRITES)" \
     "$_TOTAL_WRITES" "$_LOCKED_WRITES"
@@ -1610,25 +1612,6 @@ check "§6 sim: grep skips non-error lines" \
     "no" "$(echo "$_grep_err" | grep -q 'Downloading' && echo "yes" || echo "no")"
 rm -f "$_SIM_LOG2"
 
-# ── 26. Backend submenu always visible ───────────────────────────
-
-section "Backend submenu always visible"
-
-# rebuildMenu must call buildBackendItems unconditionally (no if-guard
-# checking backendsInstalled around it).
-_GUARDED_BACKEND=$(awk '
-    /backendsInstalled.*==.*"both"/ { in_guard=1 }
-    in_guard && /buildBackendItems/ { found=1 }
-    in_guard && /\}/ { in_guard=0 }
-    END { print (found ? "yes" : "no") }
-' "$SETTINGS_SWIFT")
-
-check "rebuildMenu: backend submenu NOT behind backendsInstalled guard" \
-    "no" "$_GUARDED_BACKEND"
-
-check "rebuildMenu: buildBackendItems still called" \
-    "yes" "$(grep -q 'buildBackendItems' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
-
 # ── 27. Guided setup for Local backend ──────────────────────────
 
 section "Guided setup for Local backend"
@@ -1668,19 +1651,15 @@ check "pickBackend: handles auto backend" \
 check "Swift: optional API key dialog exists (Skip button)" \
     "yes" "$(grep -q 'Skip\|optional.*Bool' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
-# ── 29. Auto shows both voice submenus ──────────────────────────
+# ── 29. Automatic engine shows visible voice lists ─────────────────
 
-section "Auto shows both voice submenus"
+section "Automatic engine voice lists"
 
-# When backend is auto, rebuildMenu should show both voice submenus.
-# Use grep -A to capture lines after the auto branch.
-check "rebuildMenu: auto shows ElevenLabs voice section" \
-    "yes" "$(grep -q 'showEl.*=.*auto' "$SETTINGS_SWIFT" && \
-        grep -q 'if showEl' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
+check "Settings: shows the ElevenLabs voice list" \
+    "yes" "$(grep -q 'Section("ElevenLabs voices")' "$SETTINGS_SWIFT" && grep -q 'ForEach(presentation.values.voices)' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
-check "rebuildMenu: auto shows Local voice section (when installed)" \
-    "yes" "$(grep -q 'showLocal.*=.*local\|showLocal.*auto.*isLocalInstalled' "$SETTINGS_SWIFT" && \
-        grep -q 'if showLocal' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
+check "Settings: Automatic shows installed Kokoro voices" \
+    "yes" "$(grep -q 'presentation.values.engine == "auto" && presentation.values.kokoroInstalled' "$SETTINGS_SWIFT" && grep -q 'Section("Kokoro voices")' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 # ── 30. pickBackend calls scheduleRespeak ────────────────────────
 
@@ -2019,7 +1998,7 @@ check "just-aloud.sh: run_elevenlabs_tts function exists" \
 
 # Pipeline loops parse offset/len from split_sentences and pass to play_audio
 check "just-aloud.sh: local loop passes sentence offset to play_audio" \
-    "yes" "$(awk '/TTS_BACKEND.*=.*local/,/^else/' "$SPEAK_SH" | grep -q 'play_audio.*_OFFSET.*_SENT_LEN' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^play_on_device\(\)/,/^}/' "$SPEAK_SH" | grep -q 'play_audio.*_OFFSET.*_SENT_LEN' && echo "yes" || echo "no")"
 
 check "just-aloud.sh: cloud loop passes sentence offset to play_audio" \
     "yes" "$(awk '/ElevenLabs.*cloud/,/^fi/' "$SPEAK_SH" | grep -q 'play_audio.*_OFFSET.*_SENT_LEN' && echo "yes" || echo "no")"
@@ -2118,35 +2097,23 @@ check "cleanup removes _PREV_TMP_FILE" \
 check "cleanup removes _PREV_TMP_DIR" \
     "yes" "$(awk '/^cleanup\(\)/,/^}/' "$SPEAK_SH" | grep -q '_PREV_TMP_DIR' && echo "yes" || echo "no")"
 
-# Local sentence loop: wait_audio before play_audio (pipeline pattern)
-_LOCAL_LOOP=$(awk '/TTS_BACKEND.*=.*local/,/^else/' "$SPEAK_SH")
-check "local loop: calls wait_audio" \
-    "yes" "$(echo "$_LOCAL_LOOP" | grep -q 'wait_audio' && echo "yes" || echo "no")"
-
+# Both offline engines share the same queued playback loop.
+_LOCAL_LOOP=$(awk '/^play_on_device\(\)/,/^}/' "$SPEAK_SH")
 check "local loop: wait_audio before play_audio" \
     "yes" "$(echo "$_LOCAL_LOOP" | awk '/wait_audio/{found=1} /play_audio/{if(found) {print "yes"; exit}}' | head -1)"
 
 check "local loop: final wait_audio after loop" \
-    "yes" "$(awk '/done <<< "\$_SENTENCES"/,/TEXT="\$_SAVED_TEXT"/' "$SPEAK_SH" | grep -q 'wait_audio' && echo "yes" || echo "no")"
+    "yes" "$(echo "$_LOCAL_LOOP" | awk '/done <<</ { after=1 } after && /wait_audio/ { print "yes"; exit }' | head -1)"
 
-# Cloud sentence loop: wait_audio before play_audio (pipeline pattern)
-_CLOUD_LOOP=$(awk '/ElevenLabs.*cloud/,/done <<< "\$_SENTENCES"/' "$SPEAK_SH")
-check "cloud loop: calls wait_audio" \
-    "yes" "$(echo "$_CLOUD_LOOP" | grep -q 'wait_audio' && echo "yes" || echo "no")"
-
-check "cloud loop: wait_audio before play_audio" \
+_CLOUD_LOOP=$(awk '/# ── ElevenLabs \(cloud API\)/,/^[[:space:]]+complete_recording$/' "$SPEAK_SH")
+check "cloud loop: wait_audio before buffered play_audio" \
     "yes" "$(echo "$_CLOUD_LOOP" | awk '/wait_audio/{found=1} /play_audio/{if(found) {print "yes"; exit}}' | head -1)"
 
 check "cloud loop: final wait_audio after loop" \
-    "yes" "$(awk '/done <<< "\$_SENTENCES"/{n++} n==2,/\$_FIRST/{if(/wait_audio/){print "yes"; exit}}' "$SPEAK_SH" | head -1)"
+    "yes" "$(echo "$_CLOUD_LOOP" | awk '/done <<</ { after=1 } after && /wait_audio/ { print "yes"; exit }' | head -1)"
 
-# Fallback paths must call wait_audio after play_audio
-# (network failure fallback, 429 fallback, install-local fallback)
-_FALLBACK_SECTION=$(awk '/first sentence failed/,/^fi$/' "$SPEAK_SH")
-_FALLBACK_PLAY_COUNT=$(echo "$_FALLBACK_SECTION" | grep -c 'play_audio' || true)
-_FALLBACK_WAIT_COUNT=$(echo "$_FALLBACK_SECTION" | grep -c 'wait_audio' || true)
-check "fallback paths: wait_audio after every play_audio" \
-    "yes" "$([ "$_FALLBACK_PLAY_COUNT" -gt 0 ] && [ "$_FALLBACK_WAIT_COUNT" -ge "$_FALLBACK_PLAY_COUNT" ] && echo "yes" || echo "no")"
+check "transient early failures reuse complete offline playback loop" \
+    "yes" "$(grep -Fq 'play_on_device "$FALLBACK_ENGINE"' "$SPEAK_SH" && echo "yes" || echo "no")"
 
 # Previous temp file cleanup in loops
 check "local loop: cleans up _PREV_TMP_FILE" \
@@ -2266,9 +2233,9 @@ check "daemon request runs in background (& + wait)" \
 check "direct fallback runs in background (& + wait)" \
     "yes" "$(awk '/^run_local_tts\(\)/,/^}/' "$SPEECH_BACKEND" | grep -q 'join_audio.*) &' && echo "yes" || echo "no")"
 
-# Log directory is created if missing
-check "log dir created with mkdir -p" \
-    "yes" "$(grep -q 'mkdir -p.*dirname.*LOG_FILE' "$SPEAK_SH" && echo "yes" || echo "no")"
+# Native playback has no per-request log.
+check "speech subprocess output is not retained" \
+    "yes" "$(grep -q '^LOG_FILE=/dev/null$' "$SPEAK_SH" && echo "yes" || echo "no")"
 
 # ── 46. Sentence splitting edge cases ────────────────────────────
 
@@ -2525,13 +2492,13 @@ check "wait_audio guards empty PLAY_PID" \
 check "wait_audio clears PLAY_PID" \
     "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep -q 'PLAY_PID=""' && echo "yes" || echo "no")"
 
-# wait_audio uses || true (handles non-zero exit from afplay)
-check "wait_audio tolerates afplay failure (|| true)" \
-    "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep -q '|| true' && echo "yes" || echo "no")"
+# Failed playback must stop before claiming a complete recording.
+check "wait_audio reports afplay failure" \
+    "yes" "$(awk '/^wait_audio\(\)/,/^}/' "$SPEAK_SH" | grep -q '|| playback_failed' && echo "yes" || echo "no")"
 
 # All local chunk failures must report incompleteness, not silently skip text.
 check "local loop: reports any failed chunk" \
-    "yes" "$(grep -A 4 'if \[ \$_ok -ne 0 \]; then' "$SPEAK_SH" | grep -q 'osascript' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^play_on_device\(\)/,/^}/' "$SPEAK_SH" | grep -q 'stopped before all text could be read' && echo "yes" || echo "no")"
 
 # Cloud failures break to the first- or later-chunk error handler.
 check "cloud loop: single break on TTS failure" \
@@ -2553,18 +2520,11 @@ check "curl has --max-time for timeout protection" \
 check "cloud TTS HTTP error: shows dialogs for first and later chunks" \
     "yes" "$(grep -q 'display dialog.*Speech stopped before all text' "$SPEAK_SH" && grep -q 'display dialog.*ElevenLabs API error' "$SPEAK_SH" && echo "yes" || echo "no")"
 
-# Fallback: network failure with both backends → tries local
-check "network failure + both: runs run_local_tts" \
-    "yes" "$(awk '/Network failure/,/HTTP 429/' "$SPEAK_SH" | grep -q 'run_local_tts' && echo "yes" || echo "no")"
+check "transient responses include unavailable and rate-limited cloud requests" \
+    "yes" "$(grep -Fq '000|200|408|429|5[0-9][0-9]' "$SPEAK_SH" && echo "yes" || echo "no")"
 
-# Fallback: 429 with both backends → tries local
-check "429 + both: runs run_local_tts" \
-    "yes" "$(awk '/HTTP 429/,/Handle other/' "$SPEAK_SH" | grep -q 'run_local_tts' && echo "yes" || echo "no")"
-
-# JSON encoding failure: CURL_EXIT/HTTP_CODE uninitialized.
-# The error handler checks [ -z "$HTTP_CODE" ] which catches this.
-check "error handler catches unset HTTP_CODE (JSON failure)" \
-    "yes" "$(awk '/first sentence failed/,/fi$/' "$SPEAK_SH" | grep -q '\-z "\$HTTP_CODE"' && echo "yes" || echo "no")"
+check "unset response status is treated as transport failure" \
+    "yes" "$(grep -Fq 'case "${HTTP_CODE:-000}"' "$SPEAK_SH" && echo "yes" || echo "no")"
 
 # ── 50. Local TTS failure modes ──────────────────────────────────
 
@@ -3741,74 +3701,6 @@ check "sim-overlap: PID file contains C's PID" \
 
 rm -rf "$_SIMDIR"
 
-# ── 60. 429 + install-local fallback exits 0 on success ──────────
-
-section "429 + install-local fallback exit code"
-
-# When ElevenLabs returns 429, user installs local TTS, and local TTS
-# succeeds, just-aloud.sh should exit 0 (not fall through to exit 1).
-_STUBS=$(mktemp -d)
-_LOG="$_STUBS/osascript.log"
-
-# security: return fake API key
-printf '#!/bin/bash\necho "fake-key"\n' > "$_STUBS/security"
-# afplay: no-op
-printf '#!/bin/bash\nexit 0\n' > "$_STUBS/afplay"
-# afinfo: fake duration
-cat > "$_STUBS/afinfo" << 'STUB'
-#!/bin/bash
-echo "estimated duration: 1.000000 sec"
-STUB
-# uname: return arm64 (required for install-local offer)
-printf '#!/bin/bash\necho "arm64"\n' > "$_STUBS/uname"
-
-# osascript: return "Install Local TTS" for the quota dialog
-cat > "$_STUBS/osascript" << STUB
-#!/bin/bash
-case "\$*" in *"volume settings"*) echo "false"; exit 0;; esac
-echo "\$*" >> "$_LOG"
-echo "Install Local TTS"
-STUB
-
-# curl: return 429
-cat > "$_STUBS/curl" << 'CURLSTUB'
-#!/bin/bash
-prev=""
-for a in "$@"; do
-    [ "$prev" = "-o" ] && printf '{"detail":"quota_exceeded"}' > "$a"
-    prev="$a"
-done
-printf "429"
-CURLSTUB
-
-# bash stub: intercept install-local.sh call and succeed
-cat > "$_STUBS/bash" << STUB
-#!/bin/bash
-case "\$1" in
-    *install-local*) exit 0 ;;  # simulate successful install
-    *) /bin/bash "\$@" ;;
-esac
-STUB
-
-# python3: handle mlx_audio (local TTS succeeds), block daemon, pass through json
-cat > "$_STUBS/python3" << STUB
-#!/bin/bash
-for arg in "\$@"; do
-    if [ "\$arg" = "mlx_audio.tts.generate" ]; then
-        printf "RIFF" > "just-aloud.wav"
-        exit 0
-    fi
-    case "\$arg" in *tts_server.py) exit 1;; esac
-done
-/usr/bin/python3 "\$@"
-STUB
-chmod +x "$_STUBS"/*
-
-check_exit "429 + install-local + local TTS succeeds → exits 0" 0 \
-    bash -c 'echo "hello" | env PATH="'"$_STUBS"':$PATH" VENV_PYTHON="'"$_STUBS"'/python3" TTS_BACKEND=elevenlabs TTS_BACKENDS_INSTALLED=elevenlabs JUST_ALOUD_NO_QUEUE_PLAYER=1 bash "'"$SPEAK_SH"'"'
-
-rm -rf "$_STUBS"
-
 # ── 52. Empty text check performance ─────────────────────────────
 
 section "Empty text check (no O(n^2) bash substitution)"
@@ -4493,23 +4385,23 @@ check "JustAloud.swift: Accessibility action ignores an existing grant" \
     "yes" "$(awk '/func requestAccessibility/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'guard !AXIsProcessTrusted' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: launch silently observes manual Accessibility grants" \
-    "yes" "$(awk '/func applicationDidFinishLaunching/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'if !AXIsProcessTrusted() { startAccessibilityPolling() }' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func applicationDidFinishLaunching/,/^    \}/' "$SETTINGS_SWIFT" | grep -Eq 'if .*!AXIsProcessTrusted\(\).*startAccessibilityPolling\(\)' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: Accessibility polling never prompts" \
     "yes" "$(awk '/func startAccessibilityPolling/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'AXIsProcessTrusted()' && ! awk '/func startAccessibilityPolling/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'AXIsProcessTrustedWithOptions' && echo "yes" || echo "no")"
 
-check "JustAloud.swift: Accessibility request is limited to once per session" \
-    "yes" "$(awk '/func requestAccessibility/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'if !didRequestAccessibilityThisSession' && echo "yes" || echo "no")"
+check "JustAloud.swift: user opens Accessibility Settings without an automatic prompt" \
+    "yes" "$(awk '/func requestAccessibility/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'Privacy_Accessibility' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: Open at Login uses native ServiceManagement" \
     "yes" "$(grep -q 'import ServiceManagement' "$SETTINGS_SWIFT" && grep -q 'SMAppService.mainApp.register' "$SETTINGS_SWIFT" && grep -q 'SMAppService.mainApp.unregister' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: Open at Login is user-controlled" \
-    "yes" "$(grep -q 'title: "Open at Login"' "$SETTINGS_SWIFT" && ! awk '/func applicationDidFinishLaunching/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'SMAppService.mainApp.register' && echo "yes" || echo "no")"
+    "yes" "$(grep -q 'Toggle("Open at Login"' "$SETTINGS_SWIFT" && ! awk '/func applicationDidFinishLaunching/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'SMAppService.mainApp.register' && echo "yes" || echo "no")"
 
 # just-aloud-audio.swift: pause_ms field in protocol
-check "just-aloud-audio.swift: maxSplits is 6 (7 fields including playback rate)" \
-    "yes" "$(grep -q 'maxSplits: 6' "$SCRIPT_DIR/just-aloud-audio.swift" && echo "yes" || echo "no")"
+check "just-aloud-audio.swift: maxSplits is 7 (8 fields including stream format)" \
+    "yes" "$(grep -q 'maxSplits: 7' "$SCRIPT_DIR/just-aloud-audio.swift" && echo "yes" || echo "no")"
 
 check "just-aloud-audio.swift: pauseMs in PlayItem" \
     "yes" "$(grep -q 'pauseMs.*Int' "$SCRIPT_DIR/just-aloud-audio.swift" && echo "yes" || echo "no")"
@@ -4553,7 +4445,11 @@ section "Text normalization (PDF cleanup)"
 # Source normalize_text from just-aloud.sh; use venv python for ftfy support
 # VENV_PYTHON set at top of script (dev venv)
 NORMALIZE_SCRIPT="$SCRIPT_DIR/normalize.py"
+NORMALIZE_PYTHON="$VENV_PYTHON"
 eval "$(awk '/^normalize_text\(\)/,/^}/' "$SPEAK_SH")" 2>/dev/null || true
+
+# A soft hyphen identifies PDF-extracted fixtures and is removed during cleanup.
+normalize_pdf_text() { normalize_text "$1"$'\xc2\xad'; }
 
 if type normalize_text &>/dev/null; then
     # Hyphenation
@@ -4656,99 +4552,105 @@ if type normalize_text &>/dev/null; then
         "the study to the 1 found" "$(normalize_text $'the study\xc2\xb9 found')"
 
     check "normalize: strip bracketed reference numbers" \
-        "the study found" "$(normalize_text "the study [1] found")"
+        "the study found" "$(normalize_pdf_text "the study [1] found")"
 
     check "normalize: strip bracketed multi-ref" \
-        "as shown previously" "$(normalize_text "as shown [2,3] previously")"
+        "as shown previously" "$(normalize_pdf_text "as shown [2,3] previously")"
+
+    check "normalize: preserve bracketed references in ordinary text" \
+        "the study [1] found" "$(normalize_text "the study [1] found")"
+
+    check "normalize: PDF ligature survives source detection" \
+        "The office reported a result." "$(normalize_text $'The o\xef\xac\x83ce [1] reported a result.')"
 
     # Scientific citation references (PDF copy flattens superscripts to plain digits)
     check "normalize: bare citation range with en-dash" \
-        "meteorite impacts." "$(normalize_text "meteorite impacts1–8.")"
+        "meteorite impacts." "$(normalize_pdf_text "meteorite impacts1–8.")"
 
     check "normalize: bare citation range with hyphen" \
-        "meteorite impacts." "$(normalize_text "meteorite impacts1-8.")"
+        "meteorite impacts." "$(normalize_pdf_text "meteorite impacts1-8.")"
 
     check "normalize: bare single citation" \
-        "was shown previously1" "$(normalize_text "was shown previously1")"
+        "was shown previously1" "$(normalize_pdf_text "was shown previously1")"
 
     check "normalize: PDF superscript citation with space" \
-        "according to current estimates." "$(normalize_text "according to current estimates 2 .")"
+        "according to current estimates." "$(normalize_pdf_text "according to current estimates 2 .")"
 
     check "normalize: PDF superscript citation preserves 25,000" \
         "can exceed 25,000, according to current estimates." \
-        "$(normalize_text "can exceed 25,000, according to current estimates 2 .")"
+        "$(normalize_pdf_text "can exceed 25,000, according to current estimates 2 .")"
 
     check "normalize: PDF superscript multi-citation with space" \
-        "observed rates." "$(normalize_text "observed rates 1,3,5 .")"
+        "observed rates." "$(normalize_pdf_text "observed rates 1,3,5 .")"
 
     check "normalize: no false positive on chapter 3" \
-        "chapter 3." "$(normalize_text "chapter 3.")"
+        "chapter 3." "$(normalize_pdf_text "chapter 3.")"
 
     check "normalize: mid-sentence citation stripped (study 4 that)" \
-        "the study that examined" "$(normalize_text "the study 4 that examined")"
+        "the study that examined" "$(normalize_pdf_text "the study 4 that examined")"
 
     check "normalize: mid-sentence citation stripped (results 8 showed)" \
-        "the results showed improvement" "$(normalize_text "the results 8 showed improvement")"
+        "the results showed improvement" "$(normalize_pdf_text "the results 8 showed improvement")"
 
     check "normalize: keep real number (about 5 meters)" \
-        "about 5 meters" "$(normalize_text "about 5 meters")"
+        "about 5 meters" "$(normalize_pdf_text "about 5 meters")"
 
     check "normalize: keep real number (type 2 diabetes)" \
-        "type 2 diabetes" "$(normalize_text "type 2 diabetes")"
+        "type 2 diabetes" "$(normalize_pdf_text "type 2 diabetes")"
 
     check "normalize: keep labeled number (Chapter 3 is)" \
-        "Chapter 3 is about" "$(normalize_text "Chapter 3 is about")"
+        "Chapter 3 is about" "$(normalize_pdf_text "Chapter 3 is about")"
 
     check "normalize: keep range number (between 2 and 4)" \
-        "between 2 and 4 is normal" "$(normalize_text "between 2 and 4 is normal")"
+        "between 2 and 4 is normal" "$(normalize_pdf_text "between 2 and 4 is normal")"
 
     check "normalize: bare citation comma list" \
-        "the results were" "$(normalize_text "the results1,2,3 were")"
+        "the results were" "$(normalize_pdf_text "the results1,2,3 were")"
 
     check "normalize: bare citation comma+range" \
-        "the results were" "$(normalize_text "the results1,3-5 were")"
+        "the results were" "$(normalize_pdf_text "the results1,3-5 were")"
 
     # Glued superscript citations (PDF artifact: digits stuck to word end)
     check "normalize: glued citation forests11." \
-        "forests." "$(normalize_text 'forests11.')"
+        "forests." "$(normalize_pdf_text 'forests11.')"
     check "normalize: glued citation preserved sqlite3" \
-        "sqlite3" "$(normalize_text 'sqlite3')"
+        "sqlite3" "$(normalize_pdf_text 'sqlite3')"
     check "normalize: glued citation preserved omega3" \
-        "omega3 fatty" "$(normalize_text 'omega3 fatty')"
+        "omega3 fatty" "$(normalize_pdf_text 'omega3 fatty')"
 
     # Post-period glued citations (PDF artifact: digits after sentence-ending period)
     check "normalize: post-period citation automation.1,2 The" \
-        "automation. The next" "$(normalize_text 'automation.1,2 The next')"
+        "automation. The next" "$(normalize_pdf_text 'automation.1,2 The next')"
     check "normalize: post-period citation forests.11 This" \
-        "forests. This is" "$(normalize_text 'forests.11 This is')"
+        "forests. This is" "$(normalize_pdf_text 'forests.11 This is')"
     check "normalize: post-period safe lowercase (data.5 meters)" \
-        "data.5 meters" "$(normalize_text 'data.5 meters')"
+        "data.5 meters" "$(normalize_pdf_text 'data.5 meters')"
     check "normalize: post-period safe abbreviation (Sect.7 The)" \
-        "Section7 The results" "$(normalize_text 'Sect.7 The results')"
+        "Section7 The results" "$(normalize_pdf_text 'Sect.7 The results')"
     check "normalize: for-ests11. end-to-end" \
-        "forests." "$(normalize_text $'for-\nests11.')"
+        "forests." "$(normalize_pdf_text $'for-\nests11.')"
 
     check "normalize: bracketed range with en-dash" \
-        "the results were" "$(normalize_text "the results [1–8] were")"
+        "the results were" "$(normalize_pdf_text "the results [1–8] were")"
 
     check "normalize: bracketed range with hyphen" \
-        "the results were" "$(normalize_text "the results [1-8] were")"
+        "the results were" "$(normalize_pdf_text "the results [1-8] were")"
 
     check "normalize: parenthetical author-year" \
-        "the results were significant." "$(normalize_text "the results (Smith et al., 2020) were significant.")"
+        "the results were significant." "$(normalize_pdf_text "the results (Smith et al., 2020) were significant.")"
 
     check "normalize: parenthetical multi author-year" \
-        "as shown before." "$(normalize_text "as shown (Smith 2020; Jones 2021) before.")"
+        "as shown before." "$(normalize_pdf_text "as shown (Smith 2020; Jones 2021) before.")"
 
     check "normalize: bare citation does not eat real numbers" \
-        "measured 42 samples" "$(normalize_text "measured 42 samples")"
+        "measured 42 samples" "$(normalize_pdf_text "measured 42 samples")"
 
     check "normalize: year in text not stripped" \
-        "In 2020 we found" "$(normalize_text "In 2020 we found")"
+        "In 2020 we found" "$(normalize_pdf_text "In 2020 we found")"
 
     check "normalize: real-world scientific sentence" \
         "Known as the 'ultimate semiconductor', cubic diamond has gained substantial interest both scientifically and industrially. Its polymorph, hexagonal diamond, is even more intriguing because of its fascinating properties associated with the meteorite impacts." \
-        "$(normalize_text "Known as the 'ultimate semiconductor', cubic diamond has gained substantial interest both scientifically and industrially. Its polymorph, hexagonal diamond, is even more intriguing because of its fascinating properties associated with the meteorite impacts1–8.")"
+        "$(normalize_pdf_text "Known as the 'ultimate semiconductor', cubic diamond has gained substantial interest both scientifically and industrially. Its polymorph, hexagonal diamond, is even more intriguing because of its fascinating properties associated with the meteorite impacts1–8.")"
 
     # Scientific symbols and units
     check "normalize: angstrom symbol" \
@@ -5031,10 +4933,10 @@ if type normalize_text &>/dev/null; then
 
     # et al. bare citation (et al. period removed by _ABBR, then citations stripped)
     check "normalize: et al. bare citation stripped" \
-        "Smith et al showed" "$(normalize_text "Smith et al.1-8 showed")"
+        "Smith et al showed" "$(normalize_pdf_text "Smith et al.1-8 showed")"
 
     check "normalize: et al. bare citation en-dash" \
-        "Smith et al showed" "$(normalize_text $'Smith et al.1\xe2\x80\x938 showed')"
+        "Smith et al showed" "$(normalize_pdf_text $'Smith et al.1\xe2\x80\x938 showed')"
 
     # Micro-prefix units
     check "normalize: micromolar" \
@@ -5495,11 +5397,11 @@ if type normalize_text &>/dev/null; then
         "llama3 model" "$(normalize_text 'llama3 model')"
 
     check "normalize: bare citation still stripped" \
-        "results showed" "$(normalize_text 'results1,2,3 showed')"
+        "results showed" "$(normalize_pdf_text 'results1,2,3 showed')"
 
     check "normalize: month-year not stripped as citation" \
         "In the meeting (March 2024), we discussed results." \
-        "$(normalize_text 'In the meeting (March 2024), we discussed results.')"
+        "$(normalize_pdf_text 'In the meeting (March 2024), we discussed results.')"
 
     # ── Chemical formula lookup table (#5) ──────────────────────
     check "normalize: H2O to water" \
@@ -5679,7 +5581,7 @@ ln -s /usr/bin/sed "$_FSTUBS/sed" 2>/dev/null || true
 ln -s /usr/bin/printf "$_FSTUBS/printf" 2>/dev/null || true
 _FALLBACK_RESULT=$(
     eval "$_NORM_FUNC" 2>/dev/null || true
-    VENV_PYTHON=/dev/null/no_python
+    NORMALIZE_PYTHON=/dev/null/no_python
     PATH="$_FSTUBS"
     normalize_text $'infor-\nmation'
 )
@@ -5709,8 +5611,8 @@ check "just-aloud.sh: no system python3 fallback in split_sentences" \
 check "just-aloud.sh: no system python3 fallback in run_local_tts" \
     "yes" "$(awk '/^run_local_tts\(\)/,/^}/{if(/fallback.*python3|PY=python3/) found=1} END{print found?"no":"yes"}' "$SPEECH_BACKEND")"
 
-check "normalize.py: ftfy is required import (not try/except)" \
-    "yes" "$(grep -q '^import.*ftfy' "$SCRIPT_DIR/normalize.py" && echo "yes" || echo "no")"
+check "normalize.py: cleans plain text without optional Python packages" \
+    "Figure 1" "$(printf 'Fig. 1' | "$NORMALIZE_PYTHON" -S "$NORMALIZE_SCRIPT" 2>/dev/null)"
 
 check "just-aloud.sh: calls normalize.py" \
     "yes" "$(grep -q 'normalize\.py' "$SPEAK_SH" && echo "yes" || echo "no")"
@@ -6388,8 +6290,8 @@ $$E = mc^2$$')"
 
     # ── M8: Block elements ──
 
-    check "markdown: GFM table omitted" \
-        "Title: Test. Before. Table omitted. After." \
+    check "markdown: GFM table rows remain readable" \
+        "Title: Test. Before. Name; Value. a; 1. b; 2. After." \
         "$(normalize_text '---
 title: t
 ---

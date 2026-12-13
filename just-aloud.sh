@@ -2,10 +2,8 @@
 # just-aloud: Just Aloud for macOS
 # Select text in any app, press your hotkey, hear it spoken.
 #
-# Supports three backend modes:
-#   - elevenlabs  — cloud API (requires API key)
-#   - local       — mlx-audio / Kokoro (runs on Apple Silicon)
-#   - auto        — tries ElevenLabs first, falls back to local silently
+# Speech engines: built-in macOS speech, ElevenLabs, and optional Kokoro.
+# Automatic mode uses ElevenLabs when configured and honors the fallback setting.
 #
 # Requirements: afplay (built into macOS), curl (for ElevenLabs),
 #   venv python at ~/.local/share/just-aloud/venv (installed by install.command)
@@ -14,9 +12,12 @@
 
 # Save env vars before sourcing config (source overwrites same-named vars).
 _ENV_TTS_BACKEND="${TTS_BACKEND:-}"
-_ENV_TTS_BACKENDS_INSTALLED="${TTS_BACKENDS_INSTALLED:-}"
 _ENV_LOCAL_VOICE="${LOCAL_VOICE:-}"
 _ENV_LOCAL_SPEED="${LOCAL_SPEED:-}"
+_ENV_FALLBACK_ENGINE="${FALLBACK_ENGINE:-}"
+_ENV_MACOS_VOICE="${MACOS_VOICE:-}"
+_ENV_MACOS_SPEED="${MACOS_SPEED:-}"
+_ENV_SPEECH_LANGUAGE="${SPEECH_LANGUAGE:-}"
 _ENV_SPEED="${SPEED:-}"
 _ENV_PLAYBACK_SPEED="${PLAYBACK_SPEED:-}"
 _ENV_SENTENCE_PAUSE="${SENTENCE_PAUSE:-}"
@@ -27,12 +28,31 @@ _CONFIG="$HOME/.config/just-aloud/config"
 
 # Priority: environment variable > config file > hardcoded default.
 TTS_BACKEND="${_ENV_TTS_BACKEND:-${TTS_BACKEND:-auto}}"
-TTS_BACKENDS_INSTALLED="${_ENV_TTS_BACKENDS_INSTALLED:-${TTS_BACKENDS_INSTALLED:-elevenlabs}}"
 LOCAL_VOICE="${_ENV_LOCAL_VOICE:-${LOCAL_VOICE:-bf_lily}}"
+FALLBACK_ENGINE="${_ENV_FALLBACK_ENGINE:-${FALLBACK_ENGINE:-macos}}"
+MACOS_VOICE="${_ENV_MACOS_VOICE:-${MACOS_VOICE:-}}"
+SPEECH_LANGUAGE="${_ENV_SPEECH_LANGUAGE:-${SPEECH_LANGUAGE:-auto}}"
+case "$SPEECH_LANGUAGE" in auto|en|de) ;; *) SPEECH_LANGUAGE="auto" ;; esac
+case "$FALLBACK_ENGINE" in macos|kokoro|none) ;; *) FALLBACK_ENGINE="macos" ;; esac
+
+# The app supplies a permission-restricted one-use file. An empty path means
+# there is no available app credential and must never trigger a Keychain query.
+if [ "${JUST_ALOUD_MANAGED_KEY_FILE+x}" = x ]; then
+    ELEVENLABS_API_KEY=""
+    _managed_key_file="$JUST_ALOUD_MANAGED_KEY_FILE"
+    _managed_key_root="${TMPDIR:-/tmp}"
+    if [ "${_managed_key_file%/*}" = "${_managed_key_root%/}" ] &&
+       [[ "${_managed_key_file##*/}" =~ ^just-aloud-key[.][[:xdigit:]-]{36}$ ]] &&
+       [ -f "$_managed_key_file" ] && [ ! -L "$_managed_key_file" ] && [ -O "$_managed_key_file" ]; then
+        IFS= read -r ELEVENLABS_API_KEY < "$_managed_key_file" || true
+        /bin/rm -f -- "$_managed_key_file"
+    fi
+    unset JUST_ALOUD_MANAGED_KEY_FILE _managed_key_file _managed_key_root
+fi
 
 # ElevenLabs settings (loaded when needed — both "elevenlabs" and "auto" modes)
 if [ "$TTS_BACKEND" = "elevenlabs" ] || [ "$TTS_BACKEND" = "auto" ]; then
-    ELEVENLABS_API_KEY="${ELEVENLABS_API_KEY:-$(security find-generic-password -a "just-aloud" -s "just-aloud-api-key" -w 2>/dev/null)}"
+    ELEVENLABS_API_KEY="${ELEVENLABS_API_KEY-$(security find-generic-password -a "just-aloud" -s "just-aloud-api-key" -w 2>/dev/null)}"
     VOICE_ID="${ELEVENLABS_VOICE_ID:-${VOICE_ID:-}}"
     MODEL_ID="${ELEVENLABS_MODEL_ID:-${MODEL_ID:-eleven_flash_v2_5}}"
     STABILITY="${STABILITY:-0.5}"
@@ -40,10 +60,12 @@ if [ "$TTS_BACKEND" = "elevenlabs" ] || [ "$TTS_BACKEND" = "auto" ]; then
     STYLE="${STYLE:-0.0}"
     USE_SPEAKER_BOOST="${USE_SPEAKER_BOOST:-true}"
 fi
+export -n ELEVENLABS_API_KEY
 
 SPEED="${_ENV_SPEED:-${SPEED:-1.0}}"
 PLAYBACK_SPEED="${_ENV_PLAYBACK_SPEED:-${PLAYBACK_SPEED:-1.0}}"
 LOCAL_SPEED="${_ENV_LOCAL_SPEED:-${LOCAL_SPEED:-1.0}}"
+MACOS_SPEED="${_ENV_MACOS_SPEED:-${MACOS_SPEED:-1.0}}"
 SENTENCE_PAUSE="${_ENV_SENTENCE_PAUSE:-${SENTENCE_PAUSE:-400}}"
 
 # ── Validate numeric config values ───────────────────────────────
@@ -52,6 +74,7 @@ _validate_num() { [[ "$2" =~ ^[0-9]*\.?[0-9]+$ ]] && echo "$2" || echo "$3"; }
 SPEED=$(_validate_num SPEED "$SPEED" "1.0")
 PLAYBACK_SPEED=$(_validate_num PLAYBACK_SPEED "$PLAYBACK_SPEED" "1.0")
 LOCAL_SPEED=$(_validate_num LOCAL_SPEED "$LOCAL_SPEED" "1.0")
+MACOS_SPEED=$(_validate_num MACOS_SPEED "$MACOS_SPEED" "1.0")
 SENTENCE_PAUSE=$(_validate_num SENTENCE_PAUSE "$SENTENCE_PAUSE" "400")
 if [ "$TTS_BACKEND" = "elevenlabs" ] || [ "$TTS_BACKEND" = "auto" ]; then
     STABILITY=$(_validate_num STABILITY "$STABILITY" "0.5")
@@ -60,14 +83,15 @@ if [ "$TTS_BACKEND" = "elevenlabs" ] || [ "$TTS_BACKEND" = "auto" ]; then
     case "$USE_SPEAKER_BOOST" in true|false) ;; *) USE_SPEAKER_BOOST="true" ;; esac
 fi
 
-# ── Auto-mode resolution ──────────────────────────────────────────
-# Must run before preflight checks so the python3 guard knows the
-# resolved backend (auto → local when there is no API key).
+# Resolve an unconfigured Automatic engine before synthesis starts.
+# The shell's historical "local" identifier still names Kokoro.
 if [ "$TTS_BACKEND" = "auto" ]; then
-    TTS_BACKENDS_INSTALLED="both"  # auto always enables fallback
     if [ -z "$ELEVENLABS_API_KEY" ] || [ -z "$VOICE_ID" ]; then
-        # Cloud configuration is incomplete, so go straight to local TTS.
-        TTS_BACKEND="local"
+        case "$FALLBACK_ENGINE" in
+            macos) TTS_BACKEND="macos" ;;
+            kokoro) TTS_BACKEND="local" ;;
+            none) TTS_BACKEND="elevenlabs" ;;
+        esac
     fi
 fi
 
@@ -123,8 +147,6 @@ NORMALIZE_SCRIPT="$SCRIPT_DIR/just-aloud-normalize.py"
 [ -f "$NORMALIZE_SCRIPT" ] || NORMALIZE_SCRIPT="$SCRIPT_DIR/normalize.py"
 TTS_SERVER_SCRIPT="$SCRIPT_DIR/just-aloud-tts-server.py"
 [ -f "$TTS_SERVER_SCRIPT" ] || TTS_SERVER_SCRIPT="$SCRIPT_DIR/tts_server.py"
-LOCAL_INSTALLER="$SCRIPT_DIR/just-aloud-install-local"
-[ -f "$LOCAL_INSTALLER" ] || LOCAL_INSTALLER="$SCRIPT_DIR/install-local.sh"
 # Text cleanup works without the optional local synthesis environment.
 NORMALIZE_PYTHON="$VENV_PYTHON"
 if [ ! -x "$NORMALIZE_PYTHON" ]; then
@@ -132,7 +154,10 @@ if [ ! -x "$NORMALIZE_PYTHON" ]; then
 fi
 _LANGUAGE_TOOL="$SCRIPT_DIR/just-aloud-audio"
 [ -x "$_LANGUAGE_TOOL" ] || _LANGUAGE_TOOL="$HOME/.local/bin/just-aloud-audio"
-JUST_ALOUD_LANGUAGE=$(printf '%s' "$TEXT" | "$_LANGUAGE_TOOL" detect-language 2>/dev/null || true)
+case "$SPEECH_LANGUAGE" in
+    en|de) JUST_ALOUD_LANGUAGE="$SPEECH_LANGUAGE" ;;
+    *) JUST_ALOUD_LANGUAGE=$(printf '%s' "$TEXT" | "$_LANGUAGE_TOOL" detect-language 2>/dev/null || true) ;;
+esac
 case "$JUST_ALOUD_LANGUAGE" in en|de) ;; *) JUST_ALOUD_LANGUAGE="" ;; esac
 export JUST_ALOUD_LANGUAGE
 normalize_text() {
@@ -181,7 +206,7 @@ if [ "$TTS_BACKEND" = "elevenlabs" ]; then
         exit 1
     fi
     if [ -z "$VOICE_ID" ]; then
-        osascript -e 'display dialog "ElevenLabs Voice ID not configured." & return & return & "Open Just Aloud → Voice → Add Custom Voice ID, or set ELEVENLABS_VOICE_ID." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
+        osascript -e 'display dialog "ElevenLabs Voice ID not configured." & return & return & "Open Just Aloud Settings → Voices, or set ELEVENLABS_VOICE_ID." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
         exit 1
     fi
 fi
@@ -247,9 +272,13 @@ cleanup() {
     [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"
     [ -n "$_PREV_TMP_DIR" ] && rm -rf "$_PREV_TMP_DIR"
     [ -z "$_STREAM_SESSION_DIR" ] || rm -rf "$_STREAM_SESSION_DIR"
-    # A failed/cancelled request cannot replace the previous complete recording.
-    if [ -n "$_RECORDING_DIR" ] && [ ! -f "$_RECORDING_DIR/complete" ]; then
-        rm -rf "$_RECORDING_DIR"
+    # Start the retention window after playback exits, including long pauses.
+    if [ -n "$_RECORDING_DIR" ]; then
+        if [ -f "$_RECORDING_DIR/complete" ]; then
+            touch "$_RECORDING_DIR/complete"
+        else
+            rm -rf "$_RECORDING_DIR"
+        fi
     fi
     # Only remove PID file if it's ours (another instance may have overwritten it)
     [ -f "$PID_FILE" ] && [ "$(cat "$PID_FILE" 2>/dev/null)" = "$$" ] && rm -f "$PID_FILE"
@@ -405,8 +434,7 @@ sentence_decode_failed() {
 # memory for near-instant response.  Falls back to direct invocation if
 # the daemon is unavailable.
 
-LOG_FILE="$HOME/.local/share/just-aloud/tts.log"
-mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null
+LOG_FILE=/dev/null
 TTS_SOCK="${TTS_SOCK:-$HOME/.local/share/just-aloud/tts.sock}"
 source "$SCRIPT_DIR/speech-backend.sh"
 
@@ -421,7 +449,7 @@ playback_failed() {
 }
 
 play_audio() {
-    local _playback_rate="$PLAYBACK_SPEED"
+    local _playback_rate="${4:-$PLAYBACK_SPEED}"
     if $_GENERATED_WITH_V3; then
         _playback_rate=$(/usr/bin/perl -e 'printf "%.6f", $ARGV[0] * $ARGV[1]' "$SPEED" "$PLAYBACK_SPEED")
     fi
@@ -451,7 +479,7 @@ play_audio() {
     fi
 }
 
-# Called by the shared backend immediately after the HTTP request starts.
+# Called once the response has accepted audio and at least one PCM frame.
 # Keep generation overlapping the preceding sentence, then hand the growing PCM
 # file to the same controllable player rather than waiting for download completion.
 elevenlabs_stream_started() {
@@ -521,7 +549,6 @@ if [ -x "$_AUDIO_TOOL" ] && [ -z "$JUST_ALOUD_NO_QUEUE_PLAYER" ]; then
 fi
 
 # Negotiate capability so older/standalone players retain the buffered path.
-# The connector is unaffected: only interactive playback enables this hook.
 if [ -n "$_AUDIO_PLAYER_PID" ] && [ "${JUST_ALOUD_DISABLE_STREAMING:-0}" != "1" ] &&
    [ "$("$_AUDIO_TOOL" supports-pcm-stream 2>/dev/null)" = "pcm-stream-v1" ]; then
     _STREAM_SESSION_DIR=$(mktemp -d "${TMPDIR:-/tmp/}just-aloud-stream.XXXXXXXXXX") || playback_failed
@@ -535,46 +562,64 @@ fi
 # by speech speed: a 1000 ms selection must remain one second at every speed.
 _PAUSE_MS=$SENTENCE_PAUSE
 
-if [ "$TTS_BACKEND" = "local" ]; then
-    # ── Local TTS (mlx-audio / Kokoro) ───────────────────────────
-    # Pipeline: generate next sentence while the current one plays,
-    # so there is no audible gap between sentences.
-    _SAVED_TEXT="$TEXT"
-    _FIRST=true
-    JUST_ALOUD_PREVIOUS_TEXT=""
+play_on_device() {
+    local engine="$1"
+    local playback_rate="$PLAYBACK_SPEED"
+    local generator=run_local_tts
+    if [ "$engine" = "macos" ]; then
+        playback_rate="$MACOS_SPEED"
+        generator=run_macos_tts
+        if ! resolve_macos_voice; then
+            osascript -e 'display dialog "No installed macOS voice matches the selected speech language. Choose another voice or language in Just Aloud Settings." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
+            return 1
+        fi
+    elif [ "$SPEECH_LANGUAGE" = "de" ]; then
+        osascript -e 'display dialog "The Kokoro voices in Just Aloud support English. Choose macOS Speech or ElevenLabs for German." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
+        return 1
+    fi
+    local original_text="$TEXT"
+    local first=true
+    local pause=0
+    _RECORDING_GENERATION_OK=true
+    _GENERATED_WITH_V3=false
     while IFS=$'\t' read -r _OFFSET _SENT_LEN _ENCODED_SENTENCE; do
         decode_sentence "$_ENCODED_SENTENCE" || sentence_decode_failed
-        [ -z "$_SENTENCE" ] && continue
+        [ -n "$_SENTENCE" ] || continue
         TEXT="$_SENTENCE"
         _trace "gen_start"
-        run_local_tts
-        _ok=$?
-        [ $_ok -eq 0 ] || _RECORDING_GENERATION_OK=false
+        if ! "$generator"; then
+            _RECORDING_GENERATION_OK=false
+            wait_audio
+            TEXT="$original_text"
+            if [ "$engine" = "macos" ]; then
+                osascript -e 'display dialog "macOS Speech stopped before all text could be read. Choose an installed voice in Just Aloud Settings and try again." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
+            else
+                osascript -e 'display dialog "Kokoro speech generation stopped before all text could be read. Check the local speech setup in Just Aloud Settings." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
+            fi
+            return 1
+        fi
         _trace "gen_done"
-        if [ $_ok -ne 0 ]; then
-            wait_audio
-            printf '%s\n' 'Just Aloud: local speech generation failed before completion.' >&2
-            osascript -e 'display dialog "Local TTS generation failed before all text could be read." & return & return & "The incomplete recording was not saved. Re-run the Just Aloud installer to repair the local TTS setup." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
-            exit 1
-        fi
-        if [ $_ok -eq 0 ]; then
-            _trace "wait_start"
-            wait_audio
-            _trace "wait_done"
-            [ -n "$_PREV_TMP_FILE" ] && rm -f "$_PREV_TMP_FILE"
-            [ -n "$_PREV_TMP_DIR" ] && rm -rf "$_PREV_TMP_DIR"
-            if $_FIRST; then _THIS_PAUSE=0; else _THIS_PAUSE=$_PAUSE_MS; fi
-            _FIRST=false
-            _PREV_TMP_FILE="$TMP_FILE"
-            _PREV_TMP_DIR="$TMP_DIR"
-            _trace "play_start"
-            play_audio "$_OFFSET" "$_SENT_LEN" "$_THIS_PAUSE"
-            _trace "play_launched"
-        fi
+        _trace "wait_start"
+        wait_audio
+        _trace "wait_done"
+        [ -n "$_PREV_TMP_FILE" ] && rm -f "$_PREV_TMP_FILE"
+        [ -n "$_PREV_TMP_DIR" ] && rm -rf "$_PREV_TMP_DIR"
+        if $first; then pause=0; else pause=$_PAUSE_MS; fi
+        first=false
+        _PREV_TMP_FILE="$TMP_FILE"
+        _PREV_TMP_DIR="$TMP_DIR"
+        _trace "play_start"
+        play_audio "$_OFFSET" "$_SENT_LEN" "$pause" "$playback_rate"
+        _trace "play_launched"
     done <<< "$_SENTENCES"
     wait_audio
     complete_recording
-    TEXT="$_SAVED_TEXT"
+    TEXT="$original_text"
+    return 0
+}
+
+if [ "$TTS_BACKEND" = "local" ] || [ "$TTS_BACKEND" = "macos" ]; then
+    play_on_device "$TTS_BACKEND" || exit 1
 else
     # ── ElevenLabs (cloud API) ───────────────────────────────────
     # Pipeline: generate next sentence while the current one plays.
@@ -630,67 +675,29 @@ else
         exit 1
     fi
 
-    # If the first sentence failed, handle the error (429, network, etc.)
-    if $_FIRST; then
-        # ── Network failure (offline, DNS, timeout) ──────────────
-        if [ $CURL_EXIT -ne 0 ] || [ -z "$HTTP_CODE" ] || [ "$HTTP_CODE" = "000" ]; then
-            if [ "$TTS_BACKENDS_INSTALLED" = "both" ]; then
-                rm -f "$TMP_FILE"; TMP_FILE=""
-                if run_local_tts; then
-                    play_audio
-                    _RECORDING_GENERATION_OK=true
-                    complete_recording
-                    wait_audio
-                    exit 0
-                fi
-                osascript -e 'display dialog "Could not reach ElevenLabs, and local TTS also failed." & return & return & "The Kokoro model may need to download first — try again while online." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
-                exit 1
-            fi
-            osascript -e 'display dialog "Could not reach ElevenLabs." & return & return & "Check your internet connection, or install local TTS for offline use." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
-            exit 1
+    if $_FIRST && ! $_RECORDING_GENERATION_OK; then
+        # A transient outage before an audio frame is accepted may use the
+        # selected fallback. Never replay text that may already have played.
+        _TRANSIENT=false
+        if [ "${CURL_EXIT:-0}" -ne 0 ]; then
+            _TRANSIENT=true
+        else
+            case "${HTTP_CODE:-000}" in
+                000|200|408|429|5[0-9][0-9]) _TRANSIENT=true ;;
+            esac
         fi
-
-        # ── HTTP 429 (quota exceeded) ────────────────────────────
-        if [ "$HTTP_CODE" = "429" ]; then
-            if [ "$TTS_BACKENDS_INSTALLED" = "both" ]; then
-                rm -f "$TMP_FILE"; TMP_FILE=""
-                if run_local_tts; then
-                    play_audio
-                    _RECORDING_GENERATION_OK=true
-                    complete_recording
-                    wait_audio
-                    exit 0
-                fi
-                osascript -e 'display dialog "ElevenLabs quota exceeded, and local TTS also failed." & return & return & "Re-run the Just Aloud installer to repair the local TTS setup." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
-                exit 1
+        if $_TRANSIENT && [ "$TTS_BACKEND" = "auto" ] && [ "$FALLBACK_ENGINE" != "none" ]; then
+            _trace "fallback_$FALLBACK_ENGINE"
+            play_on_device "$FALLBACK_ENGINE" || exit 1
+        else
+            if [ "${HTTP_CODE:-}" = "429" ]; then
+                osascript -e 'display dialog "ElevenLabs limited this request. Check your allowance or choose an offline speech engine in Just Aloud Settings." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
+            elif $_TRANSIENT; then
+                osascript -e 'display dialog "ElevenLabs did not return playable audio. Try again or choose an offline speech engine in Just Aloud Settings." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution'
+            else
+                SAFE_ERROR=$(head -c 300 "$TMP_FILE" 2>/dev/null | tr -d '\000-\037"\\')
+                osascript -e "display dialog \"ElevenLabs API error (HTTP ${HTTP_CODE}):\" & return & return & \"${SAFE_ERROR:-Unknown error}\" with title \"Just Aloud\" buttons {\"OK\"} default button \"OK\" with icon caution"
             fi
-            if [ "$(uname -m)" = "arm64" ]; then
-                QUOTA_RESULT=$(osascript -e 'button returned of (display dialog "You'\''ve hit your ElevenLabs quota." & return & return & "Install mlx-audio for free local TTS, or upgrade your ElevenLabs plan." with title "Just Aloud" buttons {"Not Now", "Install Local TTS"} default button "Install Local TTS" with icon caution)' 2>/dev/null || true)
-                if [ "$QUOTA_RESULT" = "Install Local TTS" ]; then
-                    if bash "$LOCAL_INSTALLER" 2>/dev/null; then
-                        osascript -e 'display dialog "Local TTS installed and ready." & return & return & "Future requests will fall back to local when ElevenLabs is unavailable." with title "Just Aloud" buttons {"OK"} default button "OK"' 2>/dev/null
-                        rm -f "$TMP_FILE"; TMP_FILE=""
-                        if run_local_tts; then
-                            play_audio
-                            _RECORDING_GENERATION_OK=true
-                            complete_recording
-                            wait_audio
-                            exit 0
-                        fi
-                    else
-                        osascript -e 'display dialog "Could not install local TTS." & return & return & "An internet connection is required for the first install.\nPlease check your connection and try again." with title "Just Aloud" buttons {"OK"} default button "OK" with icon caution' 2>/dev/null
-                    fi
-                fi
-                exit 1
-            fi
-        fi
-
-        # ── Handle other errors ──────────────────────────────────
-        if ! $_RECORDING_GENERATION_OK; then
-            SAFE_ERROR=$(cat "$TMP_FILE" 2>/dev/null \
-                | head -c 300 \
-                | tr -d '\000-\037"\\')
-            osascript -e "display dialog \"ElevenLabs API error (HTTP ${HTTP_CODE}):\" & return & return & \"${SAFE_ERROR:-Unknown error}\" with title \"Just Aloud\" buttons {\"OK\"} default button \"OK\" with icon caution"
             exit 1
         fi
     fi
