@@ -709,7 +709,26 @@ private final class SettingsPresentation: ObservableObject {
     var restartApp: () -> Void = {}
     var openProviderFolder: () -> Void = {}
     var openProviderKit: () -> Void = {}
-    var copyProviderPrompt: () -> Bool = { false }
+    var writeProviderPrompt: () -> Bool = { false }
+    @Published private(set) var providerPromptCopied = false
+    private var providerPromptFeedbackTimer: Timer?
+
+    func copyProviderPrompt() {
+        resetProviderPromptFeedback()
+        guard writeProviderPrompt() else { return }
+        providerPromptCopied = true
+        let timer = Timer(timeInterval: 2, repeats: false) { [weak self] _ in
+            self?.resetProviderPromptFeedback()
+        }
+        providerPromptFeedbackTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func resetProviderPromptFeedback() {
+        providerPromptFeedbackTimer?.invalidate()
+        providerPromptFeedbackTimer = nil
+        if providerPromptCopied { providerPromptCopied = false }
+    }
 
     func binding<Value>(_ key: WritableKeyPath<SettingsSnapshot, Value>, action: String) -> Binding<Value> {
         Binding(get: { self.values[keyPath: key] }, set: { value in
@@ -759,7 +778,6 @@ private struct JustAloudSettingsView: View {
     @ObservedObject var presentation: SettingsPresentation
     @State private var customVoiceID = ""
     @State private var customVoiceError: String?
-    @State private var providerPromptCopied = false
     private var local: Bool { ["local", "macos", "custom"].contains(presentation.values.engine) }
 
     var body: some View {
@@ -881,11 +899,9 @@ private struct JustAloudSettingsView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    Button {
-                        providerPromptCopied = presentation.copyProviderPrompt()
-                    } label: {
-                        Label(providerPromptCopied ? "Copied" : "Copy Setup Prompt",
-                              systemImage: providerPromptCopied ? "checkmark" : "doc.on.doc")
+                    Button(action: presentation.copyProviderPrompt) {
+                        Label(presentation.providerPromptCopied ? "Copied" : "Copy Setup Prompt",
+                              systemImage: presentation.providerPromptCopied ? "checkmark" : "doc.on.doc")
                     }
                     .buttonStyle(.borderedProminent)
                     Button("Provider Kit", action: presentation.openProviderKit)
@@ -3077,18 +3093,20 @@ private struct JustAloudSettingsView: View {
         window.minSize = bounds.minimum
         window.maxSize = bounds.maximum
         if window.isMiniaturized { window.deminiaturize(nil) }
-        if window.isVisible && window.isOnActiveSpace {
-            window.makeKeyAndOrderFront(nil)
-            return
+        if !window.isVisible || !window.isOnActiveSpace {
+            window.orderOut(nil)
+            var frame = window.frame
+            frame.size = constrainedSettingsSize(frame.size, limits: bounds)
+            if let visible = screen?.visibleFrame {
+                frame.origin = NSPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2)
+            }
+            window.setFrame(frame, display: false)
         }
-        window.orderOut(nil)
-        var frame = window.frame
-        frame.size = constrainedSettingsSize(frame.size, limits: bounds)
-        if let visible = screen?.visibleFrame {
-            frame.origin = NSPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2)
-        }
-        window.setFrame(frame, display: false)
-        // Activating the application can take the user to its previously assigned Space.
+
+        // Raise the panel even when another app owns the active Space.
+        // Keeping the app inactive avoids switching to its previously assigned Space.
+        window.level = .floating
+        window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -3208,7 +3226,7 @@ private struct JustAloudSettingsView: View {
             presentation.restartApp = { [weak self] in self?.restartApplication() }
             presentation.openProviderFolder = { [weak self] in self?.openProviderFolder() }
             presentation.openProviderKit = { [weak self] in self?.openProviderKit() }
-            presentation.copyProviderPrompt = { [weak self] in self?.copyProviderPrompt() ?? false }
+            presentation.writeProviderPrompt = { [weak self] in self?.copyProviderPrompt() ?? false }
             presentation.toggleLogin = { [weak self] in
                 self?.toggleOpenAtLogin()
                 self?.refreshSettingsPresentation()
@@ -3911,6 +3929,23 @@ private struct JustAloudSettingsView: View {
             check(maximum.height == screen.visibleFrame.height, "settings can use the full visible height")
         }
         let bindingModel = SettingsPresentation()
+        bindingModel.writeProviderPrompt = { true }
+        bindingModel.copyProviderPrompt()
+        check(bindingModel.providerPromptCopied, "successful copy displays immediate feedback")
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 2.1))
+        check(!bindingModel.providerPromptCopied, "copy feedback expires automatically")
+        bindingModel.writeProviderPrompt = { false }
+        bindingModel.copyProviderPrompt()
+        check(!bindingModel.providerPromptCopied, "failed copy leaves the prompt label unchanged")
+        settingsPresentation!.writeProviderPrompt = { true }
+        settingsPresentation!.copyProviderPrompt()
+        settingsPanel.level = .floating
+        windowWillClose(Notification(name: NSWindow.willCloseNotification, object: settingsPanel))
+        check(!settingsPresentation!.providerPromptCopied, "closing Settings clears copy feedback")
+        check(settingsPanel.level == .normal, "closing Settings resets window stacking")
+        settingsPanel.level = .floating
+        windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: settingsPanel))
+        check(settingsPanel.level == .normal, "leaving Settings resets window stacking")
         var changedField = ""
         var changedValue = ""
         bindingModel.select = { changedField = $0; changedValue = $1 }
@@ -4829,8 +4864,25 @@ private struct JustAloudSettingsView: View {
         window.setFrame(frame, display: true)
     }
 
+    func windowDidResignKey(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === settingsWindow {
+            window.level = .normal
+        }
+    }
+
+    func windowWillMiniaturize(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === settingsWindow {
+            window.level = .normal
+            settingsPresentation?.resetProviderPromptFeedback()
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let closingWindow = notification.object as? NSWindow else { return }
+        if closingWindow === settingsWindow {
+            closingWindow.level = .normal
+            settingsPresentation?.resetProviderPromptFeedback()
+        }
         if closingWindow === welcomeWindow { NSApp.setActivationPolicy(.accessory) }
     }
 
