@@ -2551,7 +2551,7 @@ private struct JustAloudSettingsView: View {
                 queuedDownload = nil
                 exportRecording(requested)
             } else if !sessions.contains(requested) || (requested != activeSession &&
-                ((try? requested.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) <= cutoff) {
+                ((try? fm.attributesOfItem(atPath: requested.path)[.modificationDate]) as? Date ?? .distantPast) <= cutoff) {
                 queuedDownload = nil
                 showDownloadNotice("Recording was not completed. No download was saved.")
             }
