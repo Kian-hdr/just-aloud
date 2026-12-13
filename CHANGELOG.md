@@ -8,7 +8,9 @@
 - Add built-in macOS speech and configurable offline fallback.
 - Use four native Settings tabs with visible choices, inline custom voice entry,
   bounded resizing, and app restart and quit actions.
-- Add native shortcut recording and single- or double-press activation.
+- Add native shortcut recording with single press, double press, and hold activation.
+- Restore the quick Voice card and use a growing credit-usage meter with an expanded view in General.
+- Add a Provider Kit with an offline sample and copyable setup prompt.
 - Read Keychain in the background and remove the local agent connector.
 
 ## 1.0.0 (build 3)

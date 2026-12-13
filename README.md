@@ -92,7 +92,8 @@ is unavailable before playback starts. Built-in macOS voices need no separate
 model installation. Select Kokoro if it is installed, or choose None to
 disable automatic fallback. Choose
 **Change shortcut** to record a key or key combination, or **Restore default**
-to bring back Right Shift and Option–Shift–/. The app uses macOS Accessibility
+to bring back Right Shift and Option–Shift–/. Recorded shortcuts support
+single press, double press, or hold to read until released. The app uses macOS Accessibility
 and does not need Karabiner.
 
 Existing Style and Speaker Boost preferences are preserved even though they
