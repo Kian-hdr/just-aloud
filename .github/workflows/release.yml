@@ -41,6 +41,11 @@ jobs:
           security import "$CERTIFICATE" -k "$KEYCHAIN" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k temporary "$KEYCHAIN"
           security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+      - name: Prepare Python verification dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/verify"
+          "$RUNNER_TEMP/verify/bin/python" -m pip install ftfy==6.3.1 pylatexenc==2.10 pysbd==0.3.4
+          printf 'JUST_ALOUD_TEST_PYTHON=%s\n' "$RUNNER_TEMP/verify/bin/python" >> "$GITHUB_ENV"
       - name: Build, verify, and sign
         env:
           VERSION: ${{ inputs.version }}

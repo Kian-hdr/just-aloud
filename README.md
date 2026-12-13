@@ -55,7 +55,7 @@ permissions or configuration you need to complete yourself.
 - Skip backward or forward 10 seconds and stop playback
 - Download the complete generated recording as a WAV, without regenerating
   speech or spending additional synthesis credits
-- Sentence-pause slider from 0–5 seconds, with exact millisecond entry
+- Sentence-pause slider from 0–1 second, with exact millisecond entry
 - Pitch-preserving playback speed from 0.7× to 3×
 - Menu-bar animation only while audio is actually audible
 - Paste, save, name, select, copy, and remove multiple custom voice IDs
@@ -277,7 +277,7 @@ as a signing shortcut.
 Icon Composer document. Layered SVGs, Default/Dark/Mono sources, Clear and
 Tinted previews, the asset catalog, and the `.icns` fallback are included. The
 system supplies app-icon masks, shadows, highlights, and materials.
-Release builds compile the Icon Composer document with Xcode 26 so Finder,
+Release builds compile the Icon Composer document so Finder,
 Launchpad, and About can select the Aqua, Dark Aqua, or tintable rendition.
 
 ## Attribution and licenses
