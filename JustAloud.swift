@@ -3271,7 +3271,7 @@ private struct JustAloudWelcomeView: View {
         let quit = NSButton(title: "Quit", target: self, action: #selector(quitFromPlaybackMenu))
         let power = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
         quit.image = power?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium))
-        quit.imagePosition = .imageLeading
+        quit.imagePosition = .imageTrailing
         quit.toolTip = "Quit Just Aloud (⌘Q)"
         quit.setAccessibilityLabel("Quit Just Aloud")
         for button in [settings, quit] {
@@ -4104,7 +4104,8 @@ private struct JustAloudWelcomeView: View {
             check(actions?.map(\.title) == ["Settings", "Quit"], "shared playback footer contains both actions")
             check(footer?.frame.height == 28, "playback footer uses one compact row")
             check(actions?.first?.image != nil && actions?.first?.action == #selector(showSettings), "gear opens Settings")
-            check(actions?.last?.image != nil && actions?.last?.action == #selector(quitFromPlaybackMenu), "footer offers Quit with an icon")
+            check(actions?.last?.image != nil && actions?.last?.imagePosition == .imageTrailing &&
+                  actions?.last?.action == #selector(quitFromPlaybackMenu), "Quit uses a trailing icon")
             check(menu.item(withTitle: "About Just Aloud") == nil, "About lives in General Settings")
             for title in ["Speech Engine", "Backend", "Model", "Stability", "Similarity", "API Key…", "Open at Login"] {
                 check(menu.item(withTitle: title) == nil, "configuration not at root: \(title)")
