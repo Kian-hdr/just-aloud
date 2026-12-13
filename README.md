@@ -83,8 +83,8 @@ Usage refreshes only read ElevenLabs'
 They never generate speech or make additional TTS requests. The ElevenLabs
 balance remains accessible even when the local speech engine is selected.
 
-**Settings** groups language, playback, and offline fallback under **Speech**,
-voice and model choices under **Voices**, shortcuts under **Keyboard**, and
+**Settings** groups engine, language, playback, models, and offline fallback
+under **Speech**, voice choices under **Voices**, shortcuts under **Keyboard**, and
 account and startup controls under **General**. Automatic speech uses the selected offline engine when ElevenLabs
 is unavailable before playback starts. Built-in macOS voices need no separate
 model installation. Select Kokoro if it is installed, or choose None to

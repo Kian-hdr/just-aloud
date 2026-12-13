@@ -702,6 +702,40 @@ private struct JustAloudSettingsView: View {
                     display: String(format: "%.0f ms", presentation.values.sentencePause))
             }
             fallbackSettings
+            if !local {
+                Section("ElevenLabs model") {
+                    Picker("Model", selection: presentation.binding(\.model, action: "model")) {
+                        ForEach(knownModels, id: \.id) { model in
+                            Text(model.name).tag(model.id)
+                                .disabled(presentation.values.language != "auto" && model.id == "eleven_multilingual_v2")
+                        }
+                    }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
+                    .accessibilityLabel("ElevenLabs model")
+                    if presentation.values.language != "auto" {
+                        Text("Multilingual v2 requires Automatic language.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Voice tuning") {
+                    if presentation.values.model == "eleven_v3" {
+                        Picker("Stability", selection: presentation.binding(\.stability, action: "stability")) {
+                            Text("Creative").tag(0.0)
+                            Text("Natural").tag(0.5)
+                            Text("Robust").tag(1.0)
+                        }
+                        .pickerStyle(.segmented)
+                    } else {
+                        SettingsValueSlider(title: "Stability", detail: "Lower is more expressive.",
+                            value: presentation.binding(\.stability, action: "stability"), range: 0...1,
+                            step: 0.01, display: String(format: "%.2f", presentation.values.stability))
+                        SettingsValueSlider(title: "Similarity", detail: "Match the original voice.",
+                            value: presentation.binding(\.similarity, action: "similarity"), range: 0...1,
+                            step: 0.01, display: String(format: "%.2f", presentation.values.similarity))
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
     }
@@ -739,40 +773,6 @@ private struct JustAloudSettingsView: View {
                 (presentation.values.engine == "auto" && presentation.values.fallbackEngine == "macos") {
                 Section("macOS voice") {
                     Text("Uses an installed macOS voice for the language selected in Speech.")
-                }
-            }
-            if !local {
-                Section("ElevenLabs model") {
-                    Picker("Model", selection: presentation.binding(\.model, action: "model")) {
-                        ForEach(knownModels, id: \.id) { model in
-                            Text(model.name).tag(model.id)
-                                .disabled(presentation.values.language != "auto" && model.id == "eleven_multilingual_v2")
-                        }
-                    }
-                    .pickerStyle(.radioGroup)
-                    .labelsHidden()
-                    .accessibilityLabel("ElevenLabs model")
-                    if presentation.values.language != "auto" {
-                        Text("Multilingual v2 requires Automatic language.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Section("Voice tuning") {
-                    if presentation.values.model == "eleven_v3" {
-                        Picker("Stability", selection: presentation.binding(\.stability, action: "stability")) {
-                            Text("Creative").tag(0.0)
-                            Text("Natural").tag(0.5)
-                            Text("Robust").tag(1.0)
-                        }
-                        .pickerStyle(.segmented)
-                    } else {
-                        SettingsValueSlider(title: "Stability", detail: "Lower is more expressive.",
-                            value: presentation.binding(\.stability, action: "stability"), range: 0...1,
-                            step: 0.01, display: String(format: "%.2f", presentation.values.stability))
-                        SettingsValueSlider(title: "Similarity", detail: "Match the original voice.",
-                            value: presentation.binding(\.similarity, action: "similarity"), range: 0...1,
-                            step: 0.01, display: String(format: "%.2f", presentation.values.similarity))
-                    }
                 }
             }
         }
