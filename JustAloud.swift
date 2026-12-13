@@ -1325,26 +1325,28 @@ private struct JustAloudWelcomeView: View {
 
     private var tutorial: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(spacing: 14) {
-                    Image(nsImage: welcomeIcon)
-                        .resizable()
-                        .frame(width: 76, height: 76)
-                        .accessibilityHidden(true)
-                    Text("Step \(step.rawValue + 1) of \(Step.allCases.count)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    Text(step.title)
-                        .font(.largeTitle.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    instructions
+            GeometryReader { viewport in
+                ScrollView {
+                    VStack(spacing: 14) {
+                        Image(nsImage: welcomeIcon)
+                            .resizable()
+                            .frame(width: 76, height: 76)
+                            .accessibilityHidden(true)
+                        Text("Step \(step.rawValue + 1) of \(Step.allCases.count)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Text(step.title)
+                            .font(.largeTitle.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        instructions
+                    }
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 384)
+                    .frame(maxWidth: .infinity, minHeight: max(0, viewport.size.height - 40))
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 20)
                 }
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 384)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 26)
-                .padding(.vertical, 24)
             }
 
             Divider()
@@ -1413,7 +1415,7 @@ private struct JustAloudWelcomeView: View {
         case .accessibility:
             Text("Accessibility is required to read text selected in other apps.")
             if !accessibilityGranted {
-                setupButton("Open Accessibility Settings…", action: openAccessibility)
+                setupButton("Open Accessibility Settings…", prominent: true, action: openAccessibility)
                 Text("Turn on Just Aloud. If it’s missing, click + and add it from Applications.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1428,12 +1430,18 @@ private struct JustAloudWelcomeView: View {
         }
     }
 
-    private func setupButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button {
+    @ViewBuilder
+    private func setupButton(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+        let button = Button {
             action()
             refreshRequirements()
         } label: {
             Text(title).frame(minWidth: 208)
+        }
+        if prominent {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button
         }
     }
 
@@ -4815,15 +4823,18 @@ private struct JustAloudWelcomeView: View {
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         let available = screen?.visibleFrame.size ?? NSSize(width: 520, height: 520)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: min(520, available.width), height: min(480, available.height - 32)),
+            contentRect: NSRect(x: 0, y: 0, width: min(520, available.width), height: min(426, available.height - 32)),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false)
         window.title = "Welcome to Just Aloud"
-        if ProcessInfo.processInfo.environment["JUST_ALOUD_UI_APPEARANCE"] == "light" {
-            window.appearance = NSAppearance(named: .aqua)
-        } else if ProcessInfo.processInfo.environment["JUST_ALOUD_UI_APPEARANCE"] == "dark" {
-            window.appearance = NSAppearance(named: .darkAqua)
+        // Production inherits the system appearance, including changes while open.
+        if offlinePreview {
+            switch ProcessInfo.processInfo.environment["JUST_ALOUD_UI_APPEARANCE"] {
+            case "light": window.appearance = NSAppearance(named: .aqua)
+            case "dark": window.appearance = NSAppearance(named: .darkAqua)
+            default: break
+            }
         }
         window.isReleasedWhenClosed = false
         window.delegate = self
