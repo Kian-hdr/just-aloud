@@ -3245,15 +3245,60 @@ private struct JustAloudWelcomeView: View {
         menu.addItem(.separator())
 
         menu.addItem(buildCreditsStatusItem())
-        menu.addItem(settingsMenuItem())
-
         menu.addItem(.separator())
+        menu.addItem(buildPlaybackFooter())
 
-        let quit = NSMenuItem(title: "Quit Just Aloud",
-                              action: #selector(NSApplication.terminate(_:)),
-                              keyEquivalent: "q")
-        menu.addItem(quit)
+        let settings = settingsMenuItem()
+        let quit = NSMenuItem(title: "Quit Just Aloud", action: #selector(quitFromPlaybackMenu), keyEquivalent: "q")
+        quit.target = self
+        for command in [settings, quit] {
+            command.isHidden = true
+            command.allowsKeyEquivalentWhenHidden = true
+            menu.addItem(command)
+        }
         return menu
+    }
+
+    private func buildPlaybackFooter() -> NSMenuItem {
+        let item = NSMenuItem()
+        item.tag = 1_000
+        let footer = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 28))
+        let settings = NSButton(title: "Settings", target: self, action: #selector(showSettings))
+        let gear = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        settings.image = gear?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium))
+        settings.imagePosition = .imageLeading
+        settings.toolTip = "Settings (⌘,)"
+        let quit = NSButton(title: "Quit", target: self, action: #selector(quitFromPlaybackMenu))
+        let power = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
+        quit.image = power?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium))
+        quit.imagePosition = .imageLeading
+        quit.toolTip = "Quit Just Aloud (⌘Q)"
+        quit.setAccessibilityLabel("Quit Just Aloud")
+        for button in [settings, quit] {
+            button.bezelStyle = .recessed
+            button.showsBorderOnlyWhileMouseInside = true
+            button.controlSize = .small
+            button.font = .menuFont(ofSize: 12)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            footer.addSubview(button)
+        }
+        quit.attributedTitle = NSAttributedString(
+            string: quit.title, attributes: [.font: NSFont.menuFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor])
+        NSLayoutConstraint.activate([
+            settings.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 5),
+            settings.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            settings.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
+            quit.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -5),
+            quit.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            quit.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
+        ])
+        item.view = footer
+        return item
+    }
+
+    @objc private func quitFromPlaybackMenu() {
+        statusItem?.menu?.cancelTracking()
+        NSApp.terminate(nil)
     }
 
     // MARK: - Single-window settings
@@ -3576,21 +3621,21 @@ private struct JustAloudWelcomeView: View {
         let item = NSMenuItem(title: "Credits", action: nil, keyEquivalent: "")
         item.tag = 999
         item.isEnabled = false
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 58))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 49))
 
         let heading = NSTextField(labelWithString: "ElevenLabs usage")
         heading.font = .systemFont(ofSize: 11, weight: .semibold)
-        heading.frame = NSRect(x: 18, y: 38, width: 149, height: 15)
+        heading.frame = NSRect(x: 18, y: 32, width: 149, height: 15)
         view.addSubview(heading)
 
         let percentage = NSTextField(labelWithString: "")
         percentage.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         percentage.alignment = .right
-        percentage.frame = NSRect(x: 176, y: 38, width: 86, height: 15)
+        percentage.frame = NSRect(x: 176, y: 32, width: 86, height: 15)
         percentage.setAccessibilityElement(false)
         view.addSubview(percentage)
 
-        let meter = NSProgressIndicator(frame: NSRect(x: 18, y: 24, width: 244, height: 9))
+        let meter = NSProgressIndicator(frame: NSRect(x: 18, y: 21, width: 244, height: 7))
         meter.style = .bar
         meter.isIndeterminate = false
         meter.controlSize = .small
@@ -3870,7 +3915,7 @@ private struct JustAloudWelcomeView: View {
         configuration.protocolClasses = [CreditUsageStubProtocol.self]
         creditsSession = URLSession(configuration: configuration)
         let menu = buildPlaybackMenu()
-        check(menu.indexOfItem(withTag: 999) + 1 == menu.indexOfItem(withTitle: "Settings"), "status directly above Settings")
+        check(menu.indexOfItem(withTag: 999) + 2 == menu.indexOfItem(withTag: 1_000), "status above the playback footer")
         check(creditsStatusLabel?.stringValue == "Credits unavailable", "empty status persists")
         fetchCredits()
         check(CreditUsageStubProtocol.recordedRequests.isEmpty, "missing key never sends requests")
@@ -4032,9 +4077,6 @@ private struct JustAloudWelcomeView: View {
             precondition(condition, message)
             checks += 1
         }
-        func titles(_ menu: NSMenu) -> [String] {
-            menu.items.filter { !$0.isSeparatorItem && !$0.isHidden && $0.view == nil }.map(\.title)
-        }
         installStandardEditMenu()
         check(NSApp.mainMenu?.items.map(\.title) == ["Just Aloud", "Edit"], "standard app and Edit menus")
         let appCommands = NSApp.mainMenu!.items[0].submenu!
@@ -4055,17 +4097,25 @@ private struct JustAloudWelcomeView: View {
             let menu = buildPlaybackMenu()
             let settingsCommand = menu.item(withTitle: "Settings")!
             check(settingsCommand.submenu == nil && settingsCommand.action == #selector(showSettings), "Settings opens a window directly")
-            check(settingsCommand.keyEquivalent == ",", "standard Settings shortcut")
-            check(titles(menu).suffix(2) == ["Settings", "Quit Just Aloud"], "app commands grouped")
+            check(settingsCommand.keyEquivalent == "," && settingsCommand.isHidden && settingsCommand.allowsKeyEquivalentWhenHidden,
+                  "Settings shortcut works without a separate visible row")
+            let footer = menu.item(withTag: 1_000)?.view
+            let actions = footer?.subviews.compactMap { $0 as? NSButton }
+            check(actions?.map(\.title) == ["Settings", "Quit"], "shared playback footer contains both actions")
+            check(footer?.frame.height == 28, "playback footer uses one compact row")
+            check(actions?.first?.image != nil && actions?.first?.action == #selector(showSettings), "gear opens Settings")
+            check(actions?.last?.image != nil && actions?.last?.action == #selector(quitFromPlaybackMenu), "footer offers Quit with an icon")
             check(menu.item(withTitle: "About Just Aloud") == nil, "About lives in General Settings")
             for title in ["Speech Engine", "Backend", "Model", "Stability", "Similarity", "API Key…", "Open at Login"] {
                 check(menu.item(withTitle: title) == nil, "configuration not at root: \(title)")
             }
             check(menu.items.first?.view?.frame.size == NSSize(width: 280, height: 52), "media dimensions preserved")
             check(menu.items.compactMap(\.view).contains { $0.viewWithTag(4201) != nil }, "pause slider remains at root")
-            check(menu.indexOfItem(withTag: 999) + 1 == menu.indexOfItem(withTitle: "Settings"), "persistent credits immediately above Settings")
+            check(menu.indexOfItem(withTag: 999) + 2 == menu.indexOfItem(withTag: 1_000), "credits above the playback footer")
             check(menu.item(withTag: 999)?.isHidden == false, "credit status always visible")
-            check(menu.item(withTitle: "Quit Just Aloud")?.keyEquivalent == "q", "quit shortcut preserved")
+            let quitCommand = menu.item(withTitle: "Quit Just Aloud")
+            check(quitCommand?.keyEquivalent == "q" && quitCommand?.isHidden == true
+                    && quitCommand?.allowsKeyEquivalentWhenHidden == true, "Quit shortcut works without a separate visible row")
             check(before == (try! Data(contentsOf: URL(fileURLWithPath: configPath))), "building menu never changes preferences")
             if backend == "local" {
                 fetchCredits()
@@ -4790,6 +4840,7 @@ private struct JustAloudWelcomeView: View {
         }
         meter.isHidden = fractionUsed == nil
         meter.doubleValue = fractionUsed ?? 0
+        label.setFrameOrigin(NSPoint(x: label.frame.minX, y: fractionUsed == nil ? 12 : 3))
         creditsPercentage?.stringValue = usageSummary
         label.stringValue = title
         if (title as NSString).size(withAttributes: [.font: label.font!]).width > label.frame.width,

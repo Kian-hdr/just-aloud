@@ -104,6 +104,8 @@ recording. The most recent completed recording is available for one hour after p
 ### Menu layout
 
 Playback controls stay at the top, followed by Voice, Speed, and Sentence Pause.
+Open Settings or quit with the buttons at the bottom of the menu.
+[View the playback menu](Documentation/Screenshots/menu-dark.png).
 A meter above **Settings** fills as ElevenLabs credits are used.
 The exact number of credits left appears directly below it. General Settings
 shows credits used, credits remaining, the plan allowance, and the reset date

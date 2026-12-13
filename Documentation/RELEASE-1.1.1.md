@@ -5,7 +5,7 @@
 - A three-step Welcome tutorial guides engine setup, Accessibility, and first playback. It also links to the custom speech engine guide.
 - A redesigned Settings panel brings language, voice, shortcut, and usage controls together. Settings opens in front of other windows on the current Space.
 - Record system-wide shortcuts with single press, double press, or hold-to-read activation.
-- See remaining ElevenLabs credits in the menu bar and detailed usage under General.
+- See remaining ElevenLabs credits in the menu bar and detailed usage under General. Settings and Quit share a compact footer.
 - Download a WAV to keep it. Temporary recordings expire after one hour or when you quit.
 - Add your own speech engine with the [Provider Kit](https://github.com/Kian-hdr/just-aloud/tree/just-aloud-v1.1.1/Provider_Kit) and its copyable agent prompt. This release retires the legacy Just Aloud MCP connector.
 
