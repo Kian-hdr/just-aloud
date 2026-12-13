@@ -41,7 +41,7 @@ grep -q 'Just Aloud.app' "$ROOT/install.command"
 ! grep -q 'com.just-aloud.app' "$ROOT/install.command"
 grep -q '\.config/just-aloud"' "$ROOT/JustAloud.swift"
 grep -q 'Bundle.main.path(forResource: "just-aloud"' "$ROOT/JustAloud.swift"
-grep -q 'brew install --cask just-aloud' "$ROOT/README.md"
+grep -q 'brew install --cask kian-hdr/apps/just-aloud' "$ROOT/README.md"
 ! grep -Rqs 'enhanced-enhanced\|EnhancedEnhanced' --exclude-dir=.git --exclude-dir=.venv --exclude-dir=build --exclude-dir=artifacts "$ROOT"
 pass "distinct app name and bundle identifier"
 
@@ -75,6 +75,8 @@ with wave.open(sys.argv[1], "wb") as wav:
     wav.writeframes(struct.pack("<h", 0) * 8000 * 4)
 PY
 
+mkdir -p "$TMP_ROOT/runtime"
+export TMPDIR="$TMP_ROOT/runtime/"
 STATE="${TMPDIR:-/tmp}/just_aloud_audio_state"
 CONTROL="${TMPDIR:-/tmp}/just_aloud_audio_control"
 STATUS="$TMP_ROOT/status"
