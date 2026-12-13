@@ -4382,7 +4382,7 @@ check "JustAloud.swift: playback menu has no persistent Accessibility warning" \
     "yes" "$(! grep -Eq 'Review Accessibility for|Enable Accessibility for' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: permission setup remains available in welcome" \
-    "yes" "$(grep -q 'action: #selector(welcomeRequestAccessibility)' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
+    "yes" "$(grep -Fq 'setupButton("Open Accessibility Settings…", prominent: true, action: openAccessibility)' "$SETTINGS_SWIFT" && grep -Fq 'openAccessibility: { [weak self] in self?.welcomeRequestAccessibility() }' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: download arrow is separate from playback-only enablement" \
     "yes" "$(grep -q 'symbol: "arrow.down.to.line"' "$SETTINGS_SWIFT" && grep -q 'playbackButtons + \[download\]' "$SETTINGS_SWIFT" && grep -q 'latestRecording != nil' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
