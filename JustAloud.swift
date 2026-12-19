@@ -554,7 +554,20 @@ private enum PlaybackMenuLayout {
     static let contentInset: CGFloat = 18
     static let trackInset: CGFloat = 40
     static let trackWidth: CGFloat = 198
-    static let footerInset: CGFloat = 16
+    static let footerInset: CGFloat = 14
+    static let footerHeight: CGFloat = 30
+    static let controlHeight: CGFloat = 66
+    static let titleFrame = NSRect(x: contentInset, y: 40, width: 150, height: 18)
+    static let trackFrame = NSRect(x: trackInset, y: 12, width: trackWidth, height: 22)
+    // AppKit's recessed buttons and label fields have different content insets.
+    // These frames align the painted values to the same trailing edge and baseline.
+    static let valueFrame = NSRect(x: 170, y: 36, width: 90, height: 24)
+    static let valueTextFrame = NSRect(x: valueFrame.minX, y: valueFrame.minY + 0.5,
+                                       width: width - contentInset - valueFrame.minX, height: 18)
+    static let titleFont = NSFont.menuFont(ofSize: 13)
+    static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    static let scaleFont = NSFont.menuFont(ofSize: 10)
+    static let usageDetailHeight: CGFloat = 18
 }
 
 private final class MenuPlaybackSlider: NSSlider {
@@ -582,6 +595,145 @@ private final class MenuPlaybackSliderCell: NSSliderCell {
         NSColor.systemBlue.setFill()
         fill.fill()
         NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+private final class MenuFooterButton: NSButton {
+    private var hoverTrackingArea: NSTrackingArea?
+    private(set) var isPointerInside = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshPointerPresence()
+    }
+
+    override func updateTrackingAreas() {
+        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+        super.updateTrackingAreas()
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverTrackingArea = area
+        refreshPointerPresence()
+    }
+
+    override func mouseEntered(with event: NSEvent) { refreshPointerPresence() }
+    override func mouseExited(with event: NSEvent) { refreshPointerPresence() }
+
+    private func refreshPointerPresence() {
+        guard let window else { setPointerInside(false); return }
+        let screenRect = window.convertToScreen(convert(bounds, to: nil))
+        setPointerInside(screenRect.contains(NSEvent.mouseLocation))
+    }
+
+    func setPointerInside(_ inside: Bool) {
+        isPointerInside = inside
+        contentTintColor = inside ? .labelColor : .secondaryLabelColor
+        needsDisplay = true
+    }
+}
+
+private final class VoiceSubmenuRow: NSView, NSMenuDelegate {
+    private let titleLabel = NSTextField(labelWithString: "Voice")
+    private let chevron = NSImageView()
+    private weak var submenu: NSMenu?
+    private var directionTimer: Timer?
+    private var highlighted = false
+    private(set) var opensLeft = false
+
+    init(submenu: NSMenu) {
+        self.submenu = submenu
+        super.init(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width, height: 26))
+        autoresizingMask = [.width]
+        titleLabel.font = PlaybackMenuLayout.titleFont
+        titleLabel.frame = NSRect(x: 14, y: 4, width: 220, height: 18)
+        addSubview(titleLabel)
+        chevron.frame = NSRect(x: PlaybackMenuLayout.width - 28, y: 5, width: 16, height: 16)
+        chevron.autoresizingMask = [.minXMargin]
+        chevron.imageScaling = .scaleProportionallyDown
+        addSubview(chevron)
+        setAccessibilityElement(false)
+        updateArrow()
+        setHighlighted(false)
+        submenu.delegate = self
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    // Leave submenu tracking and selection to NSMenu itself.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshDirection(useOpenSubmenu: false)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if highlighted {
+            NSColor.controlAccentColor.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 1), xRadius: 7, yRadius: 7).fill()
+        }
+    }
+
+    func setHighlighted(_ highlighted: Bool) {
+        self.highlighted = highlighted
+        let tint: NSColor = highlighted ? .selectedMenuItemTextColor : .labelColor
+        titleLabel.textColor = tint
+        chevron.contentTintColor = tint
+        needsDisplay = true
+    }
+
+    static func shouldOpenLeft(parent: NSRect, submenuWidth: CGFloat, display: NSRect,
+                               prefersLeft: Bool = false) -> Bool {
+        let leftSpace = max(0, parent.minX - display.minX)
+        let rightSpace = max(0, display.maxX - parent.maxX)
+        if prefersLeft { return leftSpace >= submenuWidth || leftSpace > rightSpace }
+        return rightSpace < submenuWidth && leftSpace > rightSpace
+    }
+
+    private func updateArrow() {
+        let image = NSImage(systemSymbolName: opensLeft ? "chevron.left" : "chevron.right",
+                            accessibilityDescription: nil)
+        chevron.image = image?.withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+    }
+
+    @discardableResult
+    private func refreshDirection(useOpenSubmenu: Bool) -> Bool {
+        guard let window, let screen = window.screen, let submenu else { return false }
+        let parent = window.convertToScreen(convert(bounds, to: nil))
+        let openWindow = useOpenSubmenu
+            ? submenu.items.compactMap { $0.view?.window }.first(where: { $0 !== window && $0.isVisible })
+            : nil
+        let actualDirection = openWindow.map { $0.frame.midX < window.frame.midX }
+        let estimatedWidth = max(submenu.size.width, submenu.items.compactMap { $0.view?.frame.width }.max() ?? 0)
+        let left = actualDirection ?? Self.shouldOpenLeft(parent: parent, submenuWidth: estimatedWidth,
+            display: screen.visibleFrame, prefersLeft: userInterfaceLayoutDirection == .rightToLeft)
+        if left != opensLeft {
+            opensLeft = left
+            updateArrow()
+        }
+        return actualDirection != nil
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshDirection(useOpenSubmenu: false)
+        directionTimer?.invalidate()
+        // AppKit positions the submenu after this callback. Its native item
+        // views let us confirm the side once the menu has a window.
+        guard menu.items.contains(where: { $0.view != nil }) else { return }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            if self.refreshDirection(useOpenSubmenu: true) { timer.invalidate() }
+        }
+        directionTimer = timer
+        RunLoop.main.add(timer, forMode: .eventTracking)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        directionTimer?.invalidate()
+        directionTimer = nil
+        refreshDirection(useOpenSubmenu: false)
     }
 }
 
@@ -633,20 +785,25 @@ private struct CreditUsageResponse: Decodable {
 
     static func remaining(used: Int, limit: Int) -> Int { max(0, limit - used) }
 
+    static func fractionRemaining(used: Int, limit: Int?) -> Double? {
+        guard let limit, limit > 0 else { return nil }
+        return Double(remaining(used: used, limit: limit)) / Double(limit)
+    }
+
     static func fractionUsed(used: Int, limit: Int?) -> Double? {
         guard let limit, limit > 0 else { return nil }
         return min(1, Double(used) / Double(limit))
     }
 
-    static func usageSummary(used: Int, limit: Int?) -> String? {
+    static func remainingSummary(used: Int, limit: Int?) -> String? {
         if let limit, used > limit { return "Over limit" }
-        return fractionUsed(used: used, limit: limit).map { "\(Int(($0 * 100).rounded()))% used" }
+        return fractionRemaining(used: used, limit: limit).map { "\(Int(($0 * 100).rounded()))% left" }
     }
 
     static let displayNumber = IntegerFormatStyle<Int>.number.locale(Locale(identifier: "en_US"))
 
     static func title(used: Int, limit: Int?, stale: Bool) -> String {
-        let balance = limit.map { "\(remaining(used: used, limit: $0).formatted(displayNumber)) credits left" }
+        let balance = limit.map { "\(remaining(used: used, limit: $0).formatted(displayNumber)) Credits Left" }
             ?? "Allowance unavailable"
         return balance + (stale ? " · Last known" : "")
     }
@@ -1279,7 +1436,7 @@ private struct JustAloudSettingsView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Credit usage").font(.headline)
                 Spacer()
-                if let used = usage.used, let summary = CreditUsageResponse.usageSummary(used: used, limit: usage.limit) {
+                if let used = usage.used, let summary = CreditUsageResponse.remainingSummary(used: used, limit: usage.limit) {
                     Text(summary).font(.callout.weight(.medium)).monospacedDigit()
                 }
             }
@@ -1766,6 +1923,12 @@ private struct JustAloudWelcomeView: View {
         updateMediaControls()
         refreshVoiceNames()
         fetchCredits()
+    }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        if let voice = menu.item(withTitle: "Voice"), let row = voice.view as? VoiceSubmenuRow {
+            row.setHighlighted(item === voice)
+        }
     }
 
     func setSpeaking(_ active: Bool) {
@@ -3275,6 +3438,7 @@ private struct JustAloudWelcomeView: View {
     private weak var creditsStatusLabel: NSTextField?
     private weak var creditsMeter: MenuUsageMeter?
     private weak var creditsPercentage: NSTextField?
+    private var creditsScaleLabels: [NSTextField] = []
 
     private func rebuildMenu() {
         if let statusItem { statusItem.menu = buildPlaybackMenu() }
@@ -3298,6 +3462,7 @@ private struct JustAloudWelcomeView: View {
             submenu.addItem(manage)
             let voices = NSMenuItem(title: "Voice", action: nil, keyEquivalent: "")
             voices.submenu = submenu
+            voices.view = VoiceSubmenuRow(submenu: submenu)
             menu.addItem(voices)
         }
         if !["local", "macos", "custom"].contains(config.ttsBackend) {
@@ -3307,7 +3472,6 @@ private struct JustAloudWelcomeView: View {
         // Playback-level setting shared by all backends. The selected value is
         // real elapsed silence and does not shrink at faster playback speeds.
         menu.addItem(buildSentencePauseSliderItem())
-        menu.addItem(.separator())
 
         menu.addItem(buildCreditsStatusItem())
         menu.addItem(.separator())
@@ -3327,13 +3491,14 @@ private struct JustAloudWelcomeView: View {
     private func buildPlaybackFooter() -> NSMenuItem {
         let item = NSMenuItem()
         item.tag = 1_000
-        let footer = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width, height: 34))
-        let settings = NSButton(title: "Settings", target: self, action: #selector(showSettings))
+        let footer = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width,
+                                         height: PlaybackMenuLayout.footerHeight))
+        let settings = MenuFooterButton(title: "Settings", target: self, action: #selector(showSettings))
         let gear = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         settings.image = gear?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium))
         settings.imagePosition = .imageLeading
         settings.toolTip = "Settings (⌘,)"
-        let quit = NSButton(title: "Quit", target: self, action: #selector(quitFromPlaybackMenu))
+        let quit = MenuFooterButton(title: "Quit", target: self, action: #selector(quitFromPlaybackMenu))
         let power = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
         quit.image = power?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium))
         quit.imagePosition = .imageTrailing
@@ -3341,20 +3506,22 @@ private struct JustAloudWelcomeView: View {
         quit.setAccessibilityLabel("Quit Just Aloud")
         for button in [settings, quit] {
             button.bezelStyle = .recessed
-            button.showsBorderOnlyWhileMouseInside = true
+            button.isBordered = false
+            button.showsBorderOnlyWhileMouseInside = false
             button.controlSize = .small
-            button.font = .menuFont(ofSize: 13)
+            button.font = PlaybackMenuLayout.titleFont
+            button.image?.isTemplate = true
+            (button.cell as? NSButtonCell)?.highlightsBy = [.changeGrayCellMask]
+            button.setPointerInside(false)
             button.translatesAutoresizingMaskIntoConstraints = false
             footer.addSubview(button)
         }
-        quit.attributedTitle = NSAttributedString(
-            string: quit.title, attributes: [.font: NSFont.menuFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor])
         NSLayoutConstraint.activate([
             settings.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: PlaybackMenuLayout.footerInset),
-            settings.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            settings.centerYAnchor.constraint(equalTo: footer.centerYAnchor, constant: -1),
             settings.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
             quit.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -PlaybackMenuLayout.footerInset),
-            quit.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            quit.centerYAnchor.constraint(equalTo: footer.centerYAnchor, constant: -1),
             quit.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
         ])
         item.view = footer
@@ -3686,30 +3853,34 @@ private struct JustAloudWelcomeView: View {
         let item = NSMenuItem(title: "Credits", action: nil, keyEquivalent: "")
         item.tag = 999
         item.isEnabled = false
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width, height: 72))
+        let detailHeight = PlaybackMenuLayout.usageDetailHeight
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width,
+                                       height: PlaybackMenuLayout.controlHeight + detailHeight))
         let contentWidth = PlaybackMenuLayout.width - 2 * PlaybackMenuLayout.contentInset
 
         let heading = NSTextField(labelWithString: "ElevenLabs usage")
-        heading.font = .systemFont(ofSize: 11, weight: .semibold)
-        heading.frame = NSRect(x: PlaybackMenuLayout.contentInset, y: 48, width: 149, height: 15)
+        heading.font = PlaybackMenuLayout.titleFont
+        heading.frame = PlaybackMenuLayout.titleFrame.offsetBy(dx: 0, dy: detailHeight)
         view.addSubview(heading)
 
         let percentage = NSTextField(labelWithString: "")
-        percentage.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        percentage.font = PlaybackMenuLayout.valueFont
         percentage.alignment = .right
-        percentage.frame = NSRect(x: PlaybackMenuLayout.width - PlaybackMenuLayout.contentInset - 86,
-                                  y: 48, width: 86, height: 15)
+        percentage.frame = PlaybackMenuLayout.valueTextFrame.offsetBy(dx: 0, dy: detailHeight)
         percentage.setAccessibilityElement(false)
         view.addSubview(percentage)
 
-        let meter = MenuUsageMeter(frame: NSRect(x: PlaybackMenuLayout.trackInset, y: 33,
-                                                width: PlaybackMenuLayout.trackWidth, height: 6))
+        let track = PlaybackMenuLayout.trackFrame.offsetBy(dx: 0, dy: detailHeight)
+        let meter = MenuUsageMeter(frame: NSRect(x: track.minX, y: track.midY - 3,
+                                                width: track.width, height: 6))
         meter.setAccessibilityElement(false)
         view.addSubview(meter)
+        creditsScaleLabels = addPlaybackScaleLabels(to: view, low: "0%", high: "100%", offset: detailHeight)
+        creditsScaleLabels.forEach { $0.setAccessibilityElement(false) }
 
         let label = NSTextField(labelWithString: "")
         label.frame = NSRect(x: PlaybackMenuLayout.contentInset, y: 8, width: contentWidth, height: 16)
-        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        label.font = PlaybackMenuLayout.scaleFont
         label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
         label.autoresizingMask = [.width]
@@ -3864,24 +4035,26 @@ private struct JustAloudWelcomeView: View {
 
     private func buildElSpeedSliderItem() -> NSMenuItem {
         let menuItem = NSMenuItem()
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width, height: 66))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width,
+                                       height: PlaybackMenuLayout.controlHeight))
         let effectiveSpeed = min(max(config.speed * config.playbackSpeed,
                                      minEffectiveSpeed), maxEffectiveSpeed)
 
         let valueLabel = NSTextField(labelWithString:
             "Speed  \(String(format: "%.2f", effectiveSpeed))×")
-        valueLabel.frame = NSRect(x: 18, y: 40, width: 150, height: 18)
-        valueLabel.font = NSFont.menuFont(ofSize: 13)
+        valueLabel.frame = PlaybackMenuLayout.titleFrame
+        valueLabel.font = PlaybackMenuLayout.titleFont
         valueLabel.tag = 4101
         view.addSubview(valueLabel)
 
         let reset = NSButton(title: "Reset", target: self, action: #selector(resetSpeed(_:)))
-        reset.frame = NSRect(x: 214, y: 36, width: 54, height: 24)
+        reset.frame = PlaybackMenuLayout.valueFrame
         reset.autoresizingMask = [.minXMargin]
         reset.bezelStyle = .recessed
         reset.isBordered = false
         reset.contentTintColor = .labelColor
-        reset.font = NSFont.menuFont(ofSize: 11)
+        reset.font = PlaybackMenuLayout.valueFont
+        reset.alignment = .right
         view.addSubview(reset)
 
         let slider = MenuPlaybackSlider(value: effectiveSpeed,
@@ -3889,8 +4062,7 @@ private struct JustAloudWelcomeView: View {
                               maxValue: maxEffectiveSpeed,
                               target: self,
                               action: #selector(speedSliderChanged(_:)))
-        slider.frame = NSRect(x: PlaybackMenuLayout.trackInset, y: 12,
-                              width: PlaybackMenuLayout.trackWidth, height: 22)
+        slider.frame = PlaybackMenuLayout.trackFrame
         slider.autoresizingMask = [.width]
         slider.isContinuous = true
         slider.altIncrementValue = speedStep
@@ -3898,18 +4070,7 @@ private struct JustAloudWelcomeView: View {
         slider.setAccessibilityValueDescription(String(format: "%.2f times", effectiveSpeed))
         view.addSubview(slider)
 
-        let slow = NSTextField(labelWithString: "0.7×")
-        slow.frame = NSRect(x: 9, y: 14, width: 34, height: 16)
-        slow.font = NSFont.menuFont(ofSize: 10)
-        slow.textColor = .secondaryLabelColor
-        view.addSubview(slow)
-
-        let fast = NSTextField(labelWithString: "3×")
-        fast.frame = NSRect(x: 242, y: 14, width: 28, height: 16)
-        fast.autoresizingMask = [.minXMargin]
-        fast.font = NSFont.menuFont(ofSize: 10)
-        fast.textColor = .secondaryLabelColor
-        view.addSubview(fast)
+        addPlaybackScaleLabels(to: view, low: "0.7×", high: "3×")
 
         menuItem.view = view
         return menuItem
@@ -3917,22 +4078,24 @@ private struct JustAloudWelcomeView: View {
 
     private func buildSentencePauseSliderItem() -> NSMenuItem {
         let menuItem = NSMenuItem()
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width, height: 66))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width,
+                                       height: PlaybackMenuLayout.controlHeight))
         let value = min(max(config.sentencePause, 0), sentencePauseMaximum)
 
         let title = NSTextField(labelWithString: "Sentence Pause")
-        title.frame = NSRect(x: 18, y: 40, width: 140, height: 18)
-        title.font = NSFont.menuFont(ofSize: 13)
+        title.frame = PlaybackMenuLayout.titleFrame
+        title.font = PlaybackMenuLayout.titleFont
         view.addSubview(title)
 
         let valueButton = NSButton(title: "\(value) ms", target: self,
                                    action: #selector(editSentencePause))
-        valueButton.frame = NSRect(x: 170, y: 36, width: 98, height: 24)
+        valueButton.frame = PlaybackMenuLayout.valueFrame
         valueButton.autoresizingMask = [.minXMargin]
         valueButton.bezelStyle = .recessed
         valueButton.isBordered = false
         valueButton.contentTintColor = .labelColor
-        valueButton.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        valueButton.font = PlaybackMenuLayout.valueFont
+        valueButton.alignment = .right
         valueButton.tag = 4201
         valueButton.toolTip = "Enter an exact sentence pause in milliseconds"
         valueButton.setAccessibilityLabel("Enter exact sentence pause")
@@ -3941,8 +4104,7 @@ private struct JustAloudWelcomeView: View {
 
         let slider = MenuPlaybackSlider(value: Double(value), minValue: 0, maxValue: Double(sentencePauseMaximum),
                               target: self, action: #selector(sentencePauseSliderChanged(_:)))
-        slider.frame = NSRect(x: PlaybackMenuLayout.trackInset, y: 12,
-                              width: PlaybackMenuLayout.trackWidth, height: 22)
+        slider.frame = PlaybackMenuLayout.trackFrame
         slider.autoresizingMask = [.width]
         slider.isContinuous = true
         slider.altIncrementValue = sentencePauseSliderStep
@@ -3950,16 +4112,23 @@ private struct JustAloudWelcomeView: View {
         slider.setAccessibilityValueDescription("\(value) milliseconds")
         view.addSubview(slider)
 
-        for (text, x) in [("0 s", 9.0), ("1 s", 242.0)] {
-            let endpoint = NSTextField(labelWithString: text)
-            endpoint.frame = NSRect(x: x, y: 14, width: 30, height: 16)
-            if x > 100 { endpoint.autoresizingMask = [.minXMargin] }
-            endpoint.font = NSFont.menuFont(ofSize: 10)
-            endpoint.textColor = .secondaryLabelColor
-            view.addSubview(endpoint)
-        }
+        addPlaybackScaleLabels(to: view, low: "0 s", high: "1 s")
         menuItem.view = view
         return menuItem
+    }
+
+    @discardableResult
+    private func addPlaybackScaleLabels(to view: NSView, low: String, high: String,
+                                        offset: CGFloat = 0) -> [NSTextField] {
+        return [(low, 9.0, 34.0), (high, 242.0, 30.0)].map { (text, x, width) in
+            let endpoint = NSTextField(labelWithString: text)
+            endpoint.frame = NSRect(x: x, y: 14 + offset, width: width, height: 16)
+            if x > 100 { endpoint.autoresizingMask = [.minXMargin] }
+            endpoint.font = PlaybackMenuLayout.scaleFont
+            endpoint.textColor = .secondaryLabelColor
+            view.addSubview(endpoint)
+            return endpoint
+        }
     }
 
     #if TESTING
@@ -3983,6 +4152,7 @@ private struct JustAloudWelcomeView: View {
         let menu = buildPlaybackMenu()
         check(menu.indexOfItem(withTag: 999) + 2 == menu.indexOfItem(withTag: 1_000), "status above the playback footer")
         check(creditsStatusLabel?.stringValue == "Credits unavailable", "empty status persists")
+        check(creditsScaleLabels.allSatisfy(\.isHidden), "unavailable usage hides the percentage scale")
         fetchCredits()
         check(CreditUsageStubProtocol.recordedRequests.isEmpty, "missing key never sends requests")
         testCreditsAPIKey = "unit-test-credential"
@@ -3993,25 +4163,46 @@ private struct JustAloudWelcomeView: View {
         check(creditsStatusLabel?.stringValue == "Checking credits…", "first refresh has a loading state")
         CreditUsageStubProtocol.finish(json: #"{"character_count":12450,"character_limit":30000,"next_character_count_reset_unix":1800000000}"#)
         waitFor { creditsTask == nil }
-        check(creditsStatusLabel?.stringValue == "17,550 credits left", "exact remaining credits")
-        check(creditsMeter?.fractionUsed == 0.415 && creditsMeter?.isHidden == false, "meter fills as credits are used")
-        check(creditsPercentage?.stringValue == "42% used", "readable usage percentage")
+        check(creditsStatusLabel?.stringValue == "17,550 Credits Left", "exact remaining credits")
+        check(creditsMeter?.fractionUsed == 0.415 && creditsMeter?.isHidden == false, "meter fills with credits used")
+        check(creditsPercentage?.stringValue == "59% left", "readable remaining percentage")
         let creditsView = creditsMenuItem!.view!
         let creditsHeading = creditsView.subviews.compactMap { $0 as? NSTextField }
             .first { $0.stringValue == "ElevenLabs usage" }!
         let sliders = menu.items.compactMap { $0.view }
             .flatMap { $0.subviews.compactMap { $0 as? MenuPlaybackSlider } }
+        let pauseRow = menu.items[menu.indexOfItem(withTag: 999) - 1].view!
+        let pauseHeading = pauseRow.subviews.compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "Sentence Pause" }!
+        let pauseValue = pauseRow.subviews.compactMap { $0 as? NSButton }.first!
+        let detailHeight = PlaybackMenuLayout.usageDetailHeight
         check(sliders.count == 2 && sliders.allSatisfy {
-            $0.frame.minX == creditsMeter!.frame.minX && $0.frame.width == creditsMeter!.frame.width
-        }, "usage meter shares both playback slider track guides")
-        check(creditsView.frame.height == 72 && creditsView.frame.maxY - creditsHeading.frame.maxY >= 8 &&
+            $0.frame.minX == creditsMeter!.frame.minX && $0.frame.width == creditsMeter!.frame.width &&
+            $0.frame.midY + detailHeight == creditsMeter!.frame.midY
+        }, "usage meter shares both playback slider track guides and row rhythm")
+        check(creditsView.frame.height == pauseRow.frame.height + detailHeight &&
+              creditsView.frame.maxY - creditsHeading.frame.maxY >= 8 &&
               creditsStatusLabel!.frame.minY >= 8, "usage section has balanced outer padding")
         check(creditsHeading.frame.minY - creditsMeter!.frame.maxY >= 8 &&
               creditsMeter!.frame.minY - creditsStatusLabel!.frame.maxY >= 8,
               "usage heading, meter and remaining balance have consistent vertical gaps")
+        check(creditsHeading.font == pauseHeading.font &&
+              creditsHeading.frame == pauseHeading.frame.offsetBy(dx: 0, dy: detailHeight),
+              "usage heading shares the selector title typography and geometry")
+        let speedRow = menu.items[menu.indexOfItem(withTag: 999) - 2].view!
+        let reset = speedRow.subviews.compactMap { $0 as? NSButton }.first!
+        check(creditsPercentage!.font == pauseValue.font && reset.font == pauseValue.font &&
+              creditsPercentage!.alignment == .right && pauseValue.alignment == .right && reset.alignment == .right &&
+              reset.frame == pauseValue.frame &&
+              creditsPercentage!.frame.maxX == PlaybackMenuLayout.width - PlaybackMenuLayout.contentInset &&
+              creditsPercentage!.frame == PlaybackMenuLayout.valueTextFrame.offsetBy(dx: 0, dy: detailHeight),
+              "right-hand values share type, trailing alignment and vertical position")
+        check(creditsScaleLabels.map(\.stringValue) == ["0%", "100%"] &&
+              creditsScaleLabels.allSatisfy { !$0.isHidden && $0.font == PlaybackMenuLayout.scaleFont },
+              "usage scale uses the controls' endpoint treatment")
         check(creditsHeading.frame.minX == creditsStatusLabel!.frame.minX &&
-              creditsPercentage!.frame.maxX == creditsStatusLabel!.frame.maxX,
-              "usage labels and percentage share aligned content edges")
+              creditsStatusLabel!.font == PlaybackMenuLayout.scaleFont,
+              "remaining allowance is aligned secondary control text")
         settingsPresentation = SettingsPresentation()
         renderCreditsStatus()
         check(settingsPresentation?.creditUsage.used == 12450 &&
@@ -4019,18 +4210,29 @@ private struct JustAloudWelcomeView: View {
               settingsPresentation?.creditUsage.limit == 30000, "expanded Settings receives the same live balance")
         check(settingsPresentation?.creditUsage.nextReset == Date(timeIntervalSince1970: 1800000000),
               "expanded Settings shows the provider reset date")
+        check(CreditUsageResponse.fractionRemaining(used: 0, limit: 100) == 1 &&
+              CreditUsageResponse.fractionRemaining(used: 100, limit: 100) == 0 &&
+              CreditUsageResponse.fractionRemaining(used: 125, limit: 100) == 0, "remaining usage decreases to zero without underflow")
         check(CreditUsageResponse.fractionUsed(used: 0, limit: 100) == 0 &&
               CreditUsageResponse.fractionUsed(used: 100, limit: 100) == 1 &&
-              CreditUsageResponse.fractionUsed(used: 125, limit: 100) == 1, "usage grows to a full meter without overflowing")
+              CreditUsageResponse.fractionUsed(used: 125, limit: 100) == 1,
+              "usage progress fills toward the limit without overflow")
+        check(CreditUsageResponse.remainingSummary(used: 0, limit: 100) == "100% left" &&
+              CreditUsageResponse.remainingSummary(used: 100, limit: 100) == "0% left" &&
+              CreditUsageResponse.remainingSummary(used: 125, limit: 100) == "Over limit",
+              "remaining percentage clearly handles empty and over-limit accounts")
         check(!creditsRefreshFailed, "success clears stale state")
         let cachedAt = cachedCredits!.fetchedAt
         fetchCredits()
-        check(creditsStatusLabel?.stringValue == "17,550 credits left", "cache shown synchronously")
+        check(creditsStatusLabel?.stringValue == "17,550 Credits Left", "cache shown synchronously")
         waitFor { CreditUsageStubProtocol.pendingCount == 1 }
         check(CreditUsageStubProtocol.recordedRequests.count == 2, "fresh cache still refreshes on next open")
         CreditUsageStubProtocol.finish(status: 503)
         waitFor { creditsTask == nil }
-        check(creditsStatusLabel?.stringValue == "17,550 credits left · Last known", "failed refresh retains stale balance")
+        check(creditsStatusLabel?.stringValue == "17,550 Credits Left", "failed refresh keeps a clean balance caption")
+        check(creditsStatusLabel?.toolTip?.contains("Last known") == true &&
+              creditsStatusLabel?.accessibilityLabel()?.contains("Last known") == true &&
+              settingsPresentation?.creditUsage.stale == true, "freshness remains available in details")
         check(cachedCredits?.fetchedAt == cachedAt, "failure preserves last successful timestamp")
         for json in ["broken", #"{"character_count":-1,"character_limit":100}"#,
                      #"{"character_count":true,"character_limit":100}"#,
@@ -4048,11 +4250,11 @@ private struct JustAloudWelcomeView: View {
         waitFor { creditsTask == nil }
         check(cachedCredits?.used == 12450 && creditsRefreshFailed, "timeout retains stale cache")
         for (json, expected) in [
-            (#"{"character_count":0,"character_limit":0}"#, "0 credits left"),
+            (#"{"character_count":0,"character_limit":0}"#, "0 Credits Left"),
             (#"{"character_count":50}"#, "Allowance unavailable"),
             (#"{"character_count":50,"character_limit":null}"#, "Allowance unavailable"),
-            (#"{"character_count":125,"character_limit":100}"#, "0 credits left"),
-            (#"{"character_count":1,"character_limit":3}"#, "2 credits left")
+            (#"{"character_count":125,"character_limit":100}"#, "0 Credits Left"),
+            (#"{"character_count":1,"character_limit":3}"#, "2 Credits Left")
         ] {
             fetchCredits()
             waitFor { CreditUsageStubProtocol.pendingCount == 1 }
@@ -4063,7 +4265,8 @@ private struct JustAloudWelcomeView: View {
         }
         cachedCredits = (used: 12450, limit: 30000, fetchedAt: Date().addingTimeInterval(-61))
         renderCreditsStatus()
-        check(creditsStatusLabel!.stringValue.hasSuffix(" · Last known"), "aged cache is identified")
+        check(!creditsStatusLabel!.stringValue.contains("Last known") &&
+              creditsStatusLabel!.toolTip?.contains("Last known") == true, "aged cache is identified in details")
         let countBeforeGeneration = CreditUsageStubProtocol.recordedRequests.count
         fetchCredits()
         waitFor { CreditUsageStubProtocol.pendingCount == 1 }
@@ -4121,7 +4324,7 @@ private struct JustAloudWelcomeView: View {
                 check(measured <= label.frame.width, "compact balance and stale state fit on one line")
                 check(creditsMenuItem?.view?.frame.width == 280, "credit status never widens the popover")
                 check(creditsMenuItem?.title == "Credits", "native menu title cannot widen the popover")
-                check(label.textColor == .secondaryLabelColor && label.font?.pointSize == 11,
+                check(label.textColor == .secondaryLabelColor && label.font == PlaybackMenuLayout.scaleFont,
                       "remaining balance uses smaller secondary text")
                 check(creditsMeter!.frame.minY - label.frame.maxY >= 6, "balance has space below the meter")
                 check(!label.isEditable && !label.isSelectable, "read-only status")
@@ -4179,6 +4382,16 @@ private struct JustAloudWelcomeView: View {
             cachedCredits = nil
             creditsFailureLabel = nil
             let menu = buildPlaybackMenu()
+            let voice = menu.item(withTitle: "Voice")
+            check(voice?.submenu != nil && voice?.view is VoiceSubmenuRow,
+                  "Voice retains its native submenu with an adaptive indicator")
+            let display = NSRect(x: 0, y: 0, width: 1440, height: 900)
+            check(VoiceSubmenuRow.shouldOpenLeft(parent: NSRect(x: 1100, y: 500, width: 280, height: 26),
+                                               submenuWidth: 344, display: display),
+                  "Voice indicator points left when the submenu cannot fit on the right")
+            check(!VoiceSubmenuRow.shouldOpenLeft(parent: NSRect(x: 100, y: 500, width: 280, height: 26),
+                                                submenuWidth: 344, display: display),
+                  "Voice indicator points right when the submenu fits")
             let settingsCommand = menu.item(withTitle: "Settings")!
             check(settingsCommand.submenu == nil && settingsCommand.action == #selector(showSettings), "Settings opens a window directly")
             check(settingsCommand.keyEquivalent == "," && settingsCommand.isHidden && settingsCommand.allowsKeyEquivalentWhenHidden,
@@ -4186,17 +4399,26 @@ private struct JustAloudWelcomeView: View {
             let footer = menu.item(withTag: 1_000)?.view
             let actions = footer?.subviews.compactMap { $0 as? NSButton }
             check(actions?.map(\.title) == ["Settings", "Quit"], "shared playback footer contains both actions")
-            check(footer?.frame.height == 34, "playback footer has breathing room in one row")
+            check(footer?.frame.height == 30, "playback footer stays compact in one row")
             footer?.layoutSubtreeIfNeeded()
             let settingsButton = actions!.first!
             let quitButton = actions!.last!
-            check(settingsButton.frame.minX == 16 && quitButton.frame.maxX == 264,
-                  "footer highlight edges align with the menu dividers")
-            check(settingsButton.frame.midY == 17 && quitButton.frame.midY == 17 &&
-                  settingsButton.frame.minY >= 5 && quitButton.frame.minY >= 5,
-                  "footer actions are vertically centered with balanced insets")
-            check(actions!.allSatisfy { $0.showsBorderOnlyWhileMouseInside && $0.bezelStyle == .recessed },
-                  "both footer actions keep the same native hover treatment")
+            check(abs(settingsButton.frame.minX - 14) <= 1 && abs(quitButton.frame.maxX - 266) <= 1,
+                  "footer actions have matching outer insets")
+            check(abs(settingsButton.frame.midY - quitButton.frame.midY) <= 1 &&
+                  settingsButton.frame.maxY <= footer!.bounds.maxY &&
+                  quitButton.frame.maxY <= footer!.bounds.maxY,
+                  "footer actions are vertically balanced within the row")
+            check(actions!.allSatisfy { !$0.isBordered && !$0.showsBorderOnlyWhileMouseInside },
+                  "footer actions have no gray hover card")
+            for button in actions!.compactMap({ $0 as? MenuFooterButton }) {
+                button.setPointerInside(true)
+                check(button.isPointerInside && button.contentTintColor == .labelColor,
+                      "footer hover emphasizes only the label and icon")
+                button.setPointerInside(false)
+                check(!button.isPointerInside && button.contentTintColor == .secondaryLabelColor,
+                      "footer rest uses subdued text and icons")
+            }
             check(actions?.first?.image != nil && actions?.first?.action == #selector(showSettings), "gear opens Settings")
             check(actions?.last?.image != nil && actions?.last?.imagePosition == .imageTrailing &&
                   actions?.last?.action == #selector(quitFromPlaybackMenu), "Quit uses a trailing icon")
@@ -4221,10 +4443,10 @@ private struct JustAloudWelcomeView: View {
                 creditsRefreshFailed = false
                 renderCreditsStatus()
                 check(menu.item(withTag: 999)?.title == "Credits", "main status does not change native menu width")
-                check(creditsStatusLabel?.stringValue == "75 credits left", "visible status label updates")
+                check(creditsStatusLabel?.stringValue == "75 Credits Left", "visible status label updates")
                 cachedCredits = (used: 40, limit: 100, fetchedAt: Date())
                 let reopened = buildPlaybackMenu()
-                check(reopened.item(withTag: 999)?.title == "Credits" && creditsStatusLabel?.stringValue == "60 credits left", "cached credits survive rebuild")
+                check(reopened.item(withTag: 999)?.title == "Credits" && creditsStatusLabel?.stringValue == "60 Credits Left", "cached credits survive rebuild")
             }
         }
         settingsWindow = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 590, height: 580),
@@ -4914,14 +5136,16 @@ private struct JustAloudWelcomeView: View {
         }
         guard let label = creditsStatusLabel, let meter = creditsMeter else { return }
         let title: String
+        let visibleTitle: String
         let detail: String
         let tooltip: String
         var fractionUsed: Double?
         var usageSummary = ""
         if let cached = cachedCredits {
             title = CreditUsageResponse.title(used: cached.used, limit: cached.limit, stale: stale)
+            visibleTitle = CreditUsageResponse.title(used: cached.used, limit: cached.limit, stale: false)
             fractionUsed = CreditUsageResponse.fractionUsed(used: cached.used, limit: cached.limit)
-            usageSummary = CreditUsageResponse.usageSummary(used: cached.used, limit: cached.limit) ?? ""
+            usageSummary = CreditUsageResponse.remainingSummary(used: cached.used, limit: cached.limit) ?? ""
             let used = cached.used.formatted(CreditUsageResponse.displayNumber)
             let limit = cached.limit?.formatted(CreditUsageResponse.displayNumber)
             detail = limit.map { "\(used) of \($0) credits used" } ?? "\(used) credits used"
@@ -4929,6 +5153,7 @@ private struct JustAloudWelcomeView: View {
             tooltip = "\(title)\n\(detail). Updated \(timestamp)."
         } else {
             title = status
+            visibleTitle = status
             detail = ""
             tooltip = creditsFailureLabel == "Credit access denied"
                 ? "Check whether the ElevenLabs API key can read subscription usage."
@@ -4936,14 +5161,17 @@ private struct JustAloudWelcomeView: View {
         }
         meter.isHidden = fractionUsed == nil
         meter.fractionUsed = fractionUsed ?? 0
-        label.setFrameOrigin(NSPoint(x: label.frame.minX, y: fractionUsed == nil ? 24 : 8))
+        creditsScaleLabels.forEach { $0.isHidden = fractionUsed == nil }
+        let statusY = fractionUsed == nil
+            ? PlaybackMenuLayout.trackFrame.midY + PlaybackMenuLayout.usageDetailHeight - label.frame.height / 2
+            : 8
+        label.setFrameOrigin(NSPoint(x: label.frame.minX, y: statusY))
         creditsPercentage?.stringValue = usageSummary
-        label.stringValue = title
-        if (title as NSString).size(withAttributes: [.font: label.font!]).width > label.frame.width,
+        label.stringValue = visibleTitle
+        if (visibleTitle as NSString).size(withAttributes: [.font: label.font!]).width > label.frame.width,
            let cached = cachedCredits, let limit = cached.limit {
             let compact = IntegerFormatStyle<Int>.number.notation(.compactName)
-            label.stringValue = "\(CreditUsageResponse.remaining(used: cached.used, limit: limit).formatted(compact)) credits left"
-                + (title.hasSuffix(" · Last known") ? " · Last known" : "")
+            label.stringValue = "\(CreditUsageResponse.remaining(used: cached.used, limit: limit).formatted(compact)) Credits Left"
         }
         label.toolTip = tooltip
         label.setAccessibilityLabel(["ElevenLabs usage", title, detail].filter { !$0.isEmpty }.joined(separator: ", "))

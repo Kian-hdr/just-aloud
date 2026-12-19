@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.4
+
+- Integrate the ElevenLabs usage display into the playback controls with matching title and value typography, scale alignment, and spacing.
+- Align Reset, pause, and usage values on a shared trailing guide. Keep the remaining-credit caption clean while retaining freshness information in its details.
+- Display the percentage of credits remaining while the meter fills as credits are consumed. Use plain footer actions with text and icon hover feedback.
+- Keep the Voice submenu chevron aligned to the actual opening direction.
+
 ## 1.1.3
 
 - Align the ElevenLabs usage meter with the playback slider tracks and give the usage section more vertical breathing room.
