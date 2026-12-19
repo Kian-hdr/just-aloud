@@ -6,6 +6,8 @@
 - Align Reset, pause, and usage values on a shared trailing guide. Keep the remaining-credit caption clean while retaining freshness information in its details.
 - Display the percentage of credits remaining while the meter fills as credits are consumed. Use plain footer actions with text and icon hover feedback.
 - Keep the Voice submenu chevron aligned to the actual opening direction.
+- Show selected voice names in blue with a filled checkmark-circle indicator, and keep the copy button's icon visible after copying an ID.
+- Center the download confirmation's full-width Finder action and size notices to their message content.
 
 ## 1.1.3
 

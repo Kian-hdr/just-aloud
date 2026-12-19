@@ -100,12 +100,16 @@ If generation is still running, the download waits for the full recording.
 Manual pauses, seeking, and replaying are not added to the exported audio.
 An interrupted or failed generation does not replace the previous complete
 recording. The most recent completed recording is available for one hour after playback or until you quit the app. Downloads are permanent copies.
+[View the download confirmation](Documentation/Screenshots/download-confirmation-dark.png).
 
 ### Menu layout
 
 Playback controls stay at the top, followed by Voice, Speed, Sentence Pause,
 and ElevenLabs usage. The Voice submenu chevron points toward the side where
-the submenu opens. Open Settings or quit with the plain buttons at the bottom.
+the submenu opens. The selected voice is identified by a blue checkmark circle
+and matching title. Custom voice IDs can be copied without changing the copy icon.
+[View the Voice submenu](Documentation/Screenshots/voice-menu-dark.png).
+Open Settings or quit with the plain buttons at the bottom.
 
 <p align="center">
   <picture>

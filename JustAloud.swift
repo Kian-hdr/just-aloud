@@ -1726,6 +1726,7 @@ private struct JustAloudWelcomeView: View {
     #if TESTING
     // Test builds never read a real credential for usage checks.
     private var testCreditsAPIKey: String?
+    private var testVoicePasteboard: NSPasteboard?
     #endif
     private var voiceNameFetchesInFlight = Set<String>()
     private var voiceNameFetchFailures = Set<String>()
@@ -1733,6 +1734,7 @@ private struct JustAloudWelcomeView: View {
     private var settingsWindow: NSWindow?
     private var settingsPresentation: SettingsPresentation?
     private var cloudVoiceIndicators: [String: NSImageView] = [:]
+    private var cloudVoiceNameLabels: [String: NSTextField] = [:]
     private var cloudVoiceSelectionButtons: [VoiceActionButton] = []
 
     // TTS daemon process (managed mode — started by this app)
@@ -3103,25 +3105,45 @@ private struct JustAloudWelcomeView: View {
         }
     }
 
+    private func makeDownloadNoticeController(_ message: String, reveal: Bool) -> NSViewController {
+        let controller = NSViewController()
+        let width: CGFloat = 280
+        let padding: CGFloat = 16
+        let contentWidth = width - 2 * padding
+        let actionHeight: CGFloat = 32
+        let spacing: CGFloat = 12
+        let label = NSTextField(wrappingLabelWithString: message)
+        label.font = .systemFont(ofSize: 13)
+        label.preferredMaxLayoutWidth = contentWidth
+        let measuredHeight = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: contentWidth,
+                                                                    height: 1_000)).height ?? 18
+        let labelHeight = max(18, ceil(measuredHeight))
+        let height = 2 * padding + labelHeight + (reveal ? actionHeight + spacing : 0)
+        controller.view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        label.frame = NSRect(x: padding, y: height - padding - labelHeight,
+                             width: contentWidth, height: labelHeight)
+        controller.view.addSubview(label)
+        if reveal {
+            let revealButton = NSButton(title: "Show in Finder", target: self, action: #selector(revealDownload))
+            revealButton.frame = NSRect(x: padding, y: padding, width: contentWidth, height: actionHeight)
+            revealButton.bezelStyle = .rounded
+            revealButton.controlSize = .large
+            revealButton.font = .systemFont(ofSize: 13, weight: .medium)
+            revealButton.alignment = .center
+            controller.view.addSubview(revealButton)
+        }
+        return controller
+    }
+
     private func showDownloadNotice(_ message: String, reveal: Bool = false) {
         guard let button = statusItem?.button else { return }
         statusItem.menu?.cancelTracking()
         downloadPopover?.close()
-        let controller = NSViewController()
-        controller.view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: reveal ? 100 : 76))
-        let label = NSTextField(wrappingLabelWithString: message)
-        label.frame = NSRect(x: 16, y: reveal ? 42 : 16, width: 248, height: 44)
-        label.font = .systemFont(ofSize: 13)
-        controller.view.addSubview(label)
-        if reveal {
-            let revealButton = NSButton(title: "Show in Finder", target: self, action: #selector(revealDownload))
-            revealButton.frame = NSRect(x: 16, y: 10, width: 140, height: 28)
-            revealButton.bezelStyle = .rounded
-            controller.view.addSubview(revealButton)
-        }
+        let controller = makeDownloadNoticeController(message, reveal: reveal)
         let popover = NSPopover()
         popover.behavior = .transient
         popover.contentViewController = controller
+        popover.contentSize = controller.view.bounds.size
         downloadPopover = popover
         DispatchQueue.main.async {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -3162,6 +3184,20 @@ private struct JustAloudWelcomeView: View {
             precondition(condition, "Recording lifecycle check \(checks + 1)")
             checks += 1
         }
+        let notice = makeDownloadNoticeController("Recording saved to Downloads.", reveal: true).view
+        let noticeLabel = notice.subviews.compactMap { $0 as? NSTextField }.first!
+        let finderButton = notice.subviews.compactMap { $0 as? NSButton }.first!
+        check(finderButton.frame.minX == noticeLabel.frame.minX &&
+              finderButton.frame.width == noticeLabel.frame.width &&
+              finderButton.frame.midX == notice.bounds.midX)
+        check(finderButton.frame.height == 32 && finderButton.action == #selector(revealDownload))
+        check(noticeLabel.frame.minY - finderButton.frame.maxY == 12 && noticeLabel.frame.height < 44)
+        let errorNotice = makeDownloadNoticeController(
+            "Could not save to Downloads. Check folder access and free disk space, then try again.", reveal: false).view
+        let errorLabel = errorNotice.subviews.compactMap { $0 as? NSTextField }.first!
+        check(errorNotice.subviews.compactMap { $0 as? NSButton }.isEmpty &&
+              errorLabel.frame.height > noticeLabel.frame.height &&
+              errorLabel.frame.minY == 16 && errorNotice.bounds.height - errorLabel.frame.maxY == 16)
         func waitForExport() {
             let deadline = Date().addingTimeInterval(30)
             while exportProcess != nil && Date() < deadline {
@@ -3898,6 +3934,7 @@ private struct JustAloudWelcomeView: View {
 
     private func buildVoiceItems() -> [NSMenuItem] {
         cloudVoiceIndicators.removeAll()
+        cloudVoiceNameLabels.removeAll()
         cloudVoiceSelectionButtons.removeAll()
         var items = knownVoices.map { voice in
             defaultVoiceItem(id: voice.id, name: voice.name, on: voice.id == config.voiceId)
@@ -3914,7 +3951,6 @@ private struct JustAloudWelcomeView: View {
 
         let indicator = NSImageView(frame: NSRect(x: 16, y: 7, width: 14, height: 14))
         indicator.image = voiceRadioImage(active: on)
-        indicator.contentTintColor = on ? .controlAccentColor : .tertiaryLabelColor
         indicator.imageScaling = .scaleProportionallyDown
         row.addSubview(indicator)
         cloudVoiceIndicators[id] = indicator
@@ -3922,9 +3958,10 @@ private struct JustAloudWelcomeView: View {
         let nameLabel = NSTextField(labelWithString: name)
         nameLabel.frame = NSRect(x: 38, y: 5, width: 286, height: 18)
         nameLabel.font = NSFont.menuFont(ofSize: 13)
-        nameLabel.textColor = .labelColor
+        nameLabel.textColor = on ? .systemBlue : .labelColor
         nameLabel.lineBreakMode = .byTruncatingTail
         row.addSubview(nameLabel)
+        cloudVoiceNameLabels[id] = nameLabel
 
         let selectButton = VoiceActionButton(frame: NSRect(x: 10, y: 0, width: 324, height: 28))
         selectButton.voiceId = id
@@ -3955,7 +3992,6 @@ private struct JustAloudWelcomeView: View {
         }
         let indicator = NSImageView(frame: NSRect(x: 16, y: 7, width: 14, height: 14))
         indicator.image = voiceRadioImage(active: on)
-        indicator.contentTintColor = on ? .controlAccentColor : .tertiaryLabelColor
         indicator.imageScaling = .scaleProportionallyDown
         row.addSubview(indicator)
         cloudVoiceIndicators[id] = indicator
@@ -3963,10 +3999,11 @@ private struct JustAloudWelcomeView: View {
         let nameLabel = NSTextField(labelWithString: displayName)
         nameLabel.frame = NSRect(x: 38, y: 5, width: 238, height: 18)
         nameLabel.font = NSFont.menuFont(ofSize: 13)
-        nameLabel.textColor = .labelColor
+        nameLabel.textColor = on ? .systemBlue : .labelColor
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.toolTip = displayName
         row.addSubview(nameLabel)
+        cloudVoiceNameLabels[id] = nameLabel
 
         let selectButton = VoiceActionButton(frame: NSRect(x: 10, y: 0, width: 266, height: 28))
         selectButton.voiceId = id
@@ -4019,18 +4056,24 @@ private struct JustAloudWelcomeView: View {
             item.target = self
             item.representedObject = v.id
             item.state = v.id == config.localVoice ? .on : .off
+            if item.state == .on {
+                item.attributedTitle = NSAttributedString(
+                    string: v.name, attributes: [.foregroundColor: NSColor.systemBlue])
+            }
             return item
         }
     }
 
     private func voiceRadioImage(active: Bool) -> NSImage? {
-        let size = NSImage.SymbolConfiguration(pointSize: 9, weight: .medium)
+        let size = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
         let color = NSImage.SymbolConfiguration(
-            paletteColors: [active ? .controlAccentColor : .tertiaryLabelColor])
-        return NSImage(
-            systemSymbolName: active ? "circle.inset.filled" : "circle",
+            paletteColors: active ? [.black, .systemBlue] : [.secondaryLabelColor])
+        let image = NSImage(
+            systemSymbolName: active ? "checkmark.circle.fill" : "circle",
             accessibilityDescription: active ? "Active" : "Inactive")?
             .withSymbolConfiguration(size.applying(color))
+        image?.isTemplate = false
+        return image
     }
 
     private func buildElSpeedSliderItem() -> NSMenuItem {
@@ -4449,6 +4492,36 @@ private struct JustAloudWelcomeView: View {
                 check(reopened.item(withTag: 999)?.title == "Credits" && creditsStatusLabel?.stringValue == "60 Credits Left", "cached credits survive rebuild")
             }
         }
+        let savedVoiceConfig = config
+        let defaultID = knownVoices.first!.id
+        let customID = "fixture-voice-id"
+        config.voiceId = defaultID
+        config.customVoiceIds = [customID]
+        config.customVoiceNames = [customID: "Example Voice"]
+        let voiceItems = buildVoiceItems()
+        check(cloudVoiceNameLabels[defaultID]?.textColor == .systemBlue &&
+              cloudVoiceNameLabels[customID]?.textColor == .labelColor,
+              "selected voice title uses blue and other titles use the default color")
+        config.voiceId = customID
+        updateCloudVoiceSelectionIndicators()
+        check(cloudVoiceNameLabels[defaultID]?.textColor == .labelColor &&
+              cloudVoiceNameLabels[customID]?.textColor == .systemBlue,
+              "changing voice immediately updates both titles and indicators")
+        let copyButton = voiceItems.last!.view!.subviews.compactMap { $0 as? VoiceActionButton }
+            .first { $0.action == #selector(copyVoiceFromMenu(_:)) }!
+        let originalImage = copyButton.image
+        let pasteboard = NSPasteboard.withUniqueName()
+        testVoicePasteboard = pasteboard
+        copyVoiceFromMenu(copyButton)
+        check(pasteboard.string(forType: .string) == customID && copyButton.image === originalImage,
+              "copying a voice ID preserves the copy icon")
+        copyVoiceFromMenu(copyButton)
+        check(pasteboard.string(forType: .string) == customID && copyButton.image === originalImage,
+              "repeated copying preserves the copy control")
+        testVoicePasteboard = nil
+        pasteboard.releaseGlobally()
+        config = savedVoiceConfig
+
         settingsWindow = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 590, height: 580),
                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
         for backend in ["elevenlabs", "local"] {
@@ -4762,7 +4835,6 @@ private struct JustAloudWelcomeView: View {
 
     @objc private func copyVoiceFromMenu(_ sender: VoiceActionButton) {
         copyCustomVoiceID(sender.voiceId)
-        sender.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
     }
 
     @objc private func removeVoiceFromMenu(_ sender: VoiceActionButton) {
@@ -4774,18 +4846,25 @@ private struct JustAloudWelcomeView: View {
         for (id, indicator) in cloudVoiceIndicators {
             let active = id == config.voiceId
             indicator.image = voiceRadioImage(active: active)
-            indicator.contentTintColor = active ? .controlAccentColor : .tertiaryLabelColor
+            cloudVoiceNameLabels[id]?.textColor = active ? .systemBlue : .labelColor
         }
         for button in cloudVoiceSelectionButtons {
             let active = button.voiceId == config.voiceId
+            let name = cloudVoiceNameLabels[button.voiceId]?.stringValue ?? ""
+            let identifier = config.customVoiceIds.contains(button.voiceId) ? ", ID \(button.voiceId)" : ""
             button.setAccessibilityLabel(
-                "\(active ? "Active" : "Inactive") voice, ID \(button.voiceId)")
+                "\(active ? "Active" : "Inactive") voice \(name)\(identifier)")
         }
     }
 
     private func copyCustomVoiceID(_ id: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(id, forType: .string)
+        #if TESTING
+        let pasteboard = testVoicePasteboard ?? .general
+        #else
+        let pasteboard = NSPasteboard.general
+        #endif
+        pasteboard.clearContents()
+        pasteboard.setString(id, forType: .string)
     }
 
     @objc private func pickLocalVoice(_ sender: NSMenuItem) {
