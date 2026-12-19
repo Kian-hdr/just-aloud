@@ -10,6 +10,10 @@
 
 set -eo pipefail
 
+# Consume the entire finite pipe under pipefail. grep -q may close it early and
+# turn a successful match into a SIGPIPE failure in the upstream command.
+stream_contains() { command grep "$@" >/dev/null; }
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SPEAK_SH="$SCRIPT_DIR/just-aloud.sh"
 SPEECH_BACKEND="$SCRIPT_DIR/speech-backend.sh"
@@ -373,7 +377,7 @@ check "config write is not nested inside settings if block" \
 # Bug B: Done dialog must condition the "model downloaded" message on mlx_ok.
 # Check that mlx_ok appears within 3 lines before the "Kokoro voice model" line.
 check "done dialog conditions model message on mlx_ok" \
-    "yes" "$(grep -B3 'Kokoro voice model' "$SCRIPT_DIR/install.command" | grep -q 'mlx_ok' && echo "yes" || echo "no")"
+    "yes" "$(grep -B3 'Kokoro voice model' "$SCRIPT_DIR/install.command" | stream_contains 'mlx_ok' && echo "yes" || echo "no")"
 
 # ── 9. uninstall.command syntax ──────────────────────────────
 
@@ -419,9 +423,9 @@ check "Swift: manageAPIKey method exists" \
 # Rebranded controls: the slider persists effective synthesis/playback speed,
 # and the unified preset/custom selector schedules a live comparison.
 check "Swift: effective playback speed is persisted" \
-    "yes" "$(awk '/func setEffectiveSpeed/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'playbackSpeed' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func setEffectiveSpeed/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'playbackSpeed' && echo "yes" || echo "no")"
 check "Swift: cloud voice selection calls scheduleRespeak" \
-    "yes" "$(awk '/func selectCloudVoice/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'scheduleRespeak' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func selectCloudVoice/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'scheduleRespeak' && echo "yes" || echo "no")"
 
 # ── 11. Swift compile (slow ~15s) ────────────────────────────────
 
@@ -836,7 +840,7 @@ check "play_audio writes STATUS_FILE with afinfo duration" \
 
 # play_audio always writes 4-line STATUS_FILE (offset defaults to 0)
 check "play_audio: writes offset and len to STATUS_FILE" \
-    "yes" "$(awk '/^play_audio\(\)/,/^}/' "$SPEAK_SH" | grep -q '${1:-0}.*${2:-0}' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^play_audio\(\)/,/^}/' "$SPEAK_SH" | stream_contains '${1:-0}.*${2:-0}' && echo "yes" || echo "no")"
 
 # Functional test: run just-aloud.sh with auto backend (cloud path) and verify files are created
 _STUBS=$(mktemp -d)
@@ -1134,7 +1138,7 @@ check "Swift: fetchCredits method exists" \
     "yes" "$(grep -q 'func fetchCredits' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "Swift: credit refresh is a read-only GET independent of speech engine" \
-    "yes" "$(awk '/private func fetchCredits/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'request.httpMethod = "GET"' && ! awk '/private func fetchCredits/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'config.ttsBackend' && echo "yes" || echo "no")"
+    "yes" "$(awk '/private func fetchCredits/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'request.httpMethod = "GET"' && ! awk '/private func fetchCredits/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'config.ttsBackend' && echo "yes" || echo "no")"
 
 check "Swift: cachedCredits property exists" \
     "yes" "$(grep -q 'cachedCredits' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
@@ -1180,14 +1184,14 @@ check "runSpeak: clears flag in both exit paths (count=2)" \
 check "runSpeak: error path (catch) clears flag" \
     "yes" "$(awk '/func runSpeak/,/^    \}/' "$SETTINGS_SWIFT" \
         | awk '/} catch/,/return/' \
-        | grep -q 'isSpeakingFlag = false' && echo "yes" || echo "no")"
+        | stream_contains 'isSpeakingFlag = false' && echo "yes" || echo "no")"
 
 # ── Invariant 3: normal completion clears the flag ──────────────
 # After task.waitUntilExit(), isSpeakingFlag must be set to false.
 check "runSpeak: normal completion (waitUntilExit) clears flag" \
     "yes" "$(awk '/func runSpeak/,/^    \}/' "$SETTINGS_SWIFT" \
         | awk '/waitUntilExit/,0' \
-        | grep -q 'isSpeakingFlag = false' && echo "yes" || echo "no")"
+        | stream_contains 'isSpeakingFlag = false' && echo "yes" || echo "no")"
 
 # ── Invariant 4: flag always cleared under lock ─────────────────
 # Every assignment to isSpeakingFlag must be between
@@ -1244,24 +1248,24 @@ check "runSpeak: every flag-clear is generation-guarded (0 unguarded)" \
 # stopSpeaking is the manual-stop path; it must always clear.
 check "stopSpeaking: clears isSpeakingFlag" \
     "yes" "$(awk '/func stopSpeaking/,/^    \}/' "$SETTINGS_SWIFT" \
-        | grep -q 'isSpeakingFlag = false' && echo "yes" || echo "no")"
+        | stream_contains 'isSpeakingFlag = false' && echo "yes" || echo "no")"
 
 # ── Invariant 8: scheduleRespeak guards on the flag ─────────────
 # scheduleRespeak must read isSpeakingFlag and return early if false.
 check "scheduleRespeak: reads isSpeakingFlag" \
     "yes" "$(awk '/func scheduleRespeak/,/^    \}/' "$SETTINGS_SWIFT" \
-        | grep -q 'isSpeakingFlag' && echo "yes" || echo "no")"
+        | stream_contains 'isSpeakingFlag' && echo "yes" || echo "no")"
 
 check "scheduleRespeak: returns early when not speaking" \
     "yes" "$(awk '/func scheduleRespeak/,/^    \}/' "$SETTINGS_SWIFT" \
-        | grep -q 'guard speaking else.*return\|guard.*isSpeakingFlag.*return' \
+        | stream_contains 'guard speaking else.*return\|guard.*isSpeakingFlag.*return' \
         && echo "yes" || echo "no")"
 
 # ── Invariant 9: handleHotkey reads flag to decide ──────────────
 # handleHotkey must check speaking state before deciding stop vs start.
 check "handleHotkey: reads isSpeakingFlag before branching" \
     "yes" "$(awk '/func handleHotkey/,/^    \}/' "$SETTINGS_SWIFT" \
-        | grep -q 'isSpeakingFlag' && echo "yes" || echo "no")"
+        | stream_contains 'isSpeakingFlag' && echo "yes" || echo "no")"
 
 # ── Invariant 10: no direct isSpeakingFlag access outside lock ──
 # Global check — total writes to isSpeakingFlag must equal the
@@ -1298,8 +1302,8 @@ check "install.command maps Local Only to local backend" \
 
 check "install.command: Local Only + install fail exits with error" \
     "yes" "$(awk '/Local Only.*install fail/,/exit 1/' "$SCRIPT_DIR/install.command" \
-        | grep -q 'exit 1' && echo "yes" || \
-        grep -B2 'exit 1' "$SCRIPT_DIR/install.command" | grep -q 'Local Only' && echo "yes" || echo "no")"
+        | stream_contains 'exit 1' && echo "yes" || \
+        grep -B2 'exit 1' "$SCRIPT_DIR/install.command" | stream_contains 'Local Only' && echo "yes" || echo "no")"
 
 check "install.command: Both + install fail falls back to ElevenLabs" \
     "yes" "$(grep -q 'ElevenLabs will be used instead' "$SCRIPT_DIR/install.command" && echo "yes" || echo "no")"
@@ -1410,10 +1414,10 @@ check "all osascript \$() calls have || true" \
 
 # Error messages interpolated into osascript must be sanitized (tr '"\\')
 check "mlx error sanitized before osascript" \
-    "yes" "$(grep '_mlx_err=.*| tr ' "$SCRIPT_DIR/install.command" | grep -q '"' && echo "yes" || echo "no")"
+    "yes" "$(grep '_mlx_err=.*| tr ' "$SCRIPT_DIR/install.command" | stream_contains '"' && echo "yes" || echo "no")"
 
 check "swift error sanitized before osascript" \
-    "yes" "$(grep '_swift_err=.*| tr ' "$SCRIPT_DIR/install.command" | grep -q '"' && echo "yes" || echo "no")"
+    "yes" "$(grep '_swift_err=.*| tr ' "$SCRIPT_DIR/install.command" | stream_contains '"' && echo "yes" || echo "no")"
 
 # security keychain failure must not abort (uses if instead of bare command)
 check "keychain failure handled gracefully" \
@@ -1431,18 +1435,18 @@ check "all error dialogs have || true" \
 
 # Error messages reference the log file
 check "mlx error dialog references log file" \
-    "yes" "$(grep -A1 'Could not install local TTS' "$SCRIPT_DIR/install.command" | grep -q 'install.log' && echo "yes" || echo "no")"
+    "yes" "$(grep -A1 'Could not install local TTS' "$SCRIPT_DIR/install.command" | stream_contains 'install.log' && echo "yes" || echo "no")"
 
 check "swift error dialog references log file" \
-    "yes" "$(grep -A1 'Could not compile' "$SCRIPT_DIR/install.command" | grep -q 'install.log' && echo "yes" || echo "no")"
+    "yes" "$(grep -A1 'Could not compile' "$SCRIPT_DIR/install.command" | stream_contains 'install.log' && echo "yes" || echo "no")"
 
 # Simulation: error message sanitization strips quotes
 _test_err='ERROR: Could not find "libfoo.dylib" in C:\path'
 _sanitized=$(echo "$_test_err" | tr '"\\' "'/")
 check "sim: quotes removed from error message" \
-    "no" "$(echo "$_sanitized" | grep -q '"' && echo "yes" || echo "no")"
+    "no" "$(echo "$_sanitized" | stream_contains '"' && echo "yes" || echo "no")"
 check "sim: backslashes removed from error message" \
-    "no" "$(echo "$_sanitized" | grep -q '\\\\' && echo "yes" || echo "no")"
+    "no" "$(echo "$_sanitized" | stream_contains '\\\\' && echo "yes" || echo "no")"
 
 # ── 25e. install.command robustness ──────────────────────────────
 
@@ -1457,11 +1461,11 @@ check "§1: config written before app launch" \
 
 # §2: CLT update failure produces a warning when compilation was requested
 check "§2: CLT failure warning when settings_result=Install" \
-    "yes" "$(grep -A5 '_clt_major.*_os_major' "$SCRIPT_DIR/install.command" | grep -q 'could not be updated\|Command Line Tools.*warning\|settings_result' && echo "yes" || echo "no")"
+    "yes" "$(grep -A5 '_clt_major.*_os_major' "$SCRIPT_DIR/install.command" | stream_contains 'could not be updated\|Command Line Tools.*warning\|settings_result' && echo "yes" || echo "no")"
 
 # §3: softwareupdate admin prompt includes 'with prompt' for context
 check "§3: admin password prompt has 'with prompt'" \
-    "yes" "$(grep 'softwareupdate --install' "$SCRIPT_DIR/install.command" | grep -q 'with prompt' && echo "yes" || echo "no")"
+    "yes" "$(grep 'softwareupdate --install' "$SCRIPT_DIR/install.command" | stream_contains 'with prompt' && echo "yes" || echo "no")"
 
 # §4: Single-instance guard using mkdir lock
 check "§4: single-instance lock directory created" \
@@ -1482,7 +1486,7 @@ check "§5: log file has run separator" \
 
 # §6: Error extraction uses grep for actual errors, not just tail
 check "§6: mlx error extraction uses grep for error patterns" \
-    "yes" "$(grep '_mlx_err=' "$SCRIPT_DIR/install.command" | grep -q 'grep' && echo "yes" || echo "no")"
+    "yes" "$(grep '_mlx_err=' "$SCRIPT_DIR/install.command" | stream_contains 'grep' && echo "yes" || echo "no")"
 
 # §7: Cleanup closes the installer's specific Terminal window, not front window
 check "§7: Terminal window ID captured at startup" \
@@ -1494,7 +1498,7 @@ check "§7: cleanup closes specific window by ID" \
 # §8: Fallback done dialog (no settings app) acknowledges partial install
 check "§8: fallback done mentions missing menu bar app on compile failure" \
     "yes" "$(awk '/compile_ok.*ne 0/,/fi/' "$SCRIPT_DIR/install.command" \
-        | grep -q 'menu bar app\|could not be compiled\|without settings app' \
+        | stream_contains 'menu bar app\|could not be compiled\|without settings app' \
         && echo "yes" || echo "no")"
 
 # §9: Re-install preserves user-customized config values
@@ -1556,7 +1560,7 @@ check "§14: uninstall.command copied to install dir" \
 # §16: Login item check before adding (no duplicates)
 check "§16: login item checked before adding" \
     "yes" "$(grep -q 'login item.*Just Aloud\|every login item' "$SCRIPT_DIR/install.command" \
-        && grep 'login item' "$SCRIPT_DIR/install.command" | grep -q 'get\|name of\|count\|exists' && echo "yes" || echo "no")"
+        && grep 'login item' "$SCRIPT_DIR/install.command" | stream_contains 'get\|name of\|count\|exists' && echo "yes" || echo "no")"
 
 # §4 simulation: mkdir lock atomicity
 _LOCKDIR=$(mktemp -d)/just-aloud_install.lock
@@ -1607,9 +1611,9 @@ SIMLOG
 _grep_err=$(grep -iE '(^ERROR|^fatal|exception|failed|not found|no matching)' "$_SIM_LOG2" \
     | tail -3 | tr '"\\' "'/" | head -c 500)
 check "§6 sim: grep extracts ERROR lines, not download progress" \
-    "yes" "$(echo "$_grep_err" | grep -q 'scipy' && echo "yes" || echo "no")"
+    "yes" "$(echo "$_grep_err" | stream_contains 'scipy' && echo "yes" || echo "no")"
 check "§6 sim: grep skips non-error lines" \
-    "no" "$(echo "$_grep_err" | grep -q 'Downloading' && echo "yes" || echo "no")"
+    "no" "$(echo "$_grep_err" | stream_contains 'Downloading' && echo "yes" || echo "no")"
 rm -f "$_SIM_LOG2"
 
 # ── 27. Guided setup for Local backend ──────────────────────────
@@ -1619,7 +1623,7 @@ section "Guided setup for Local backend"
 # pickBackend must check local readiness when selecting "local"
 check "pickBackend: handles local backend readiness" \
     "yes" "$(awk '/func pickBackend/,/^    \}/' "$SETTINGS_SWIFT" \
-        | grep -q 'local\|Local\|backendsInstalled' && echo "yes" || echo "no")"
+        | stream_contains 'local\|Local\|backendsInstalled' && echo "yes" || echo "no")"
 
 # Apple Silicon detection must exist somewhere in the file
 check "Swift: Apple Silicon check exists" \
@@ -1632,7 +1636,7 @@ check "Swift: runInstallLocal method exists" \
 # Install must run on a background queue (not block UI)
 check "Swift: local install runs async (background queue)" \
     "yes" "$(awk '/func runInstallLocal/,/^    \}/' "$SETTINGS_SWIFT" \
-        | grep -q 'DispatchQueue.*global' && echo "yes" || echo "no")"
+        | stream_contains 'DispatchQueue.*global' && echo "yes" || echo "no")"
 
 # Install result dialog must exist
 check "Swift: install result dialog exists" \
@@ -1645,7 +1649,7 @@ section "Guided setup for Auto backend"
 # pickBackend must handle the auto case (the else branch)
 check "pickBackend: handles auto backend" \
     "yes" "$(awk '/func pickBackend/,/^    \}/' "$SETTINGS_SWIFT" \
-        | grep -q 'auto\|hasKey.*hasLocal' && echo "yes" || echo "no")"
+        | stream_contains 'auto\|hasKey.*hasLocal' && echo "yes" || echo "no")"
 
 # Soft/optional API key prompt for auto (Skip button instead of Cancel)
 check "Swift: optional API key dialog exists (Skip button)" \
@@ -1667,7 +1671,7 @@ section "pickBackend calls scheduleRespeak"
 
 check "pickBackend: calls scheduleRespeak" \
     "yes" "$(awk '/func pickBackend/,/^    \}/' "$SETTINGS_SWIFT" \
-        | grep -q 'scheduleRespeak' && echo "yes" || echo "no")"
+        | stream_contains 'scheduleRespeak' && echo "yes" || echo "no")"
 
 # ── 31. Standalone Python download fallback ────────────────────────
 
@@ -1686,7 +1690,7 @@ check "install-local.sh: standalone Python URL present" \
 
 check "install-local.sh: falls back to download when find_python fails" \
     "yes" "$(grep -A5 'find_python.*||' "$INSTALL_LOCAL" \
-        | grep -q 'download_python' && echo "yes" || echo "no")"
+        | stream_contains 'download_python' && echo "yes" || echo "no")"
 
 # ── 32. mktemp patterns (macOS requires XXXXXX at end) ─────────
 section "mktemp patterns"
@@ -1695,7 +1699,7 @@ section "mktemp patterns"
 # Suffixes like .tar.gz or .swift after XXXXXX silently fail.
 _mktemp_ok="yes"
 while IFS= read -r line; do
-    if echo "$line" | grep -qE 'mktemp[^)]*X{4,}\.[a-zA-Z]'; then
+    if echo "$line" | stream_contains -E 'mktemp[^)]*X{4,}\.[a-zA-Z]'; then
         _mktemp_ok="no"
         break
     fi
@@ -1832,7 +1836,7 @@ check "JustAloud.swift: applicationWillTerminate stops daemon" \
     "yes" "$(grep -q 'applicationWillTerminate' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: applicationWillTerminate kills current process" \
-    "yes" "$(awk '/applicationWillTerminate/,/^    }/' "$SETTINGS_SWIFT" | grep -q 'killCurrentProcess' && echo "yes" || echo "no")"
+    "yes" "$(awk '/applicationWillTerminate/,/^    }/' "$SETTINGS_SWIFT" | stream_contains 'killCurrentProcess' && echo "yes" || echo "no")"
 
 # ── 35. Per-backend speed settings ──────────────────────────────
 section "Per-backend speed"
@@ -1905,7 +1909,7 @@ check "tts_server.py: generate_audio accepts cancel_check parameter" \
     "yes" "$(grep -q 'def generate_audio.*cancel_check' "$TTS_SERVER" && echo "yes" || echo "no")"
 
 check "tts_server.py: cancel_check called between segments" \
-    "yes" "$(awk '/for result in results/,/segments.append/' "$TTS_SERVER" | grep -q 'cancel_check' && echo "yes" || echo "no")"
+    "yes" "$(awk '/for result in results/,/segments.append/' "$TTS_SERVER" | stream_contains 'cancel_check' && echo "yes" || echo "no")"
 
 check "tts_server.py: raises CancelledError on disconnect" \
     "yes" "$(grep -q 'raise CancelledError' "$TTS_SERVER" && echo "yes" || echo "no")"
@@ -1981,7 +1985,7 @@ check "just-aloud.sh: unmutes system audio on confirmation" \
     "yes" "$(grep -q 'set volume without output muted' "$SPEAK_SH" && echo "yes" || echo "no")"
 
 check "just-aloud.sh: mute check exits on Cancel" \
-    "yes" "$(awk '/MUTE_CHECKED/,/exit 0/' "$SPEAK_SH" | grep -q 'exit 0' && echo "yes" || echo "no")"
+    "yes" "$(awk '/MUTE_CHECKED/,/exit 0/' "$SPEAK_SH" | stream_contains 'exit 0' && echo "yes" || echo "no")"
 
 # Read the whole pipeline before reporting a match. A quiet grep can exit
 # early, leaving awk or echo with SIGPIPE under pipefail.
@@ -2542,7 +2546,7 @@ check "daemon client socket timeout" \
 
 # run_local_tts: fallback to direct invocation when daemon unavailable
 check "run_local_tts: fallback to direct mlx invocation" \
-    "yes" "$(awk '/^run_local_tts/,/^}/' "$SPEECH_BACKEND" | grep -q 'mlx_audio.tts.generate' && echo "yes" || echo "no")"
+    "yes" "$(awk '/^run_local_tts/,/^}/' "$SPEECH_BACKEND" | stream_contains 'mlx_audio.tts.generate' && echo "yes" || echo "no")"
 
 
 # ── 51. Functional: toggle kills entire process tree ──────────────
@@ -2756,11 +2760,11 @@ check "daemon: listen backlog >= 2" \
 
 # Daemon writes PID file after acquiring lock
 check "daemon: PID file written after lock" \
-    "yes" "$(awk '/fcntl.flock/,/PID_FILE/' "$TTS_SERVER" | grep -q 'PID_FILE' && echo "yes" || echo "no")"
+    "yes" "$(awk '/fcntl.flock/,/PID_FILE/' "$TTS_SERVER" | stream_contains 'PID_FILE' && echo "yes" || echo "no")"
 
 # Daemon removes stale socket before binding
 check "daemon: removes stale socket" \
-    "yes" "$(awk '/Remove stale socket/,/pass/' "$TTS_SERVER" | grep -q 'os.unlink(SOCKET_PATH)' && echo "yes" || echo "no")"
+    "yes" "$(awk '/Remove stale socket/,/pass/' "$TTS_SERVER" | stream_contains 'os.unlink(SOCKET_PATH)' && echo "yes" || echo "no")"
 
 # Daemon socket has timeout (prevents blocking forever on accept)
 check "daemon: server_socket.settimeout" \
@@ -2768,7 +2772,7 @@ check "daemon: server_socket.settimeout" \
 
 # Daemon shutdown cleans up socket and PID file
 check "daemon: shutdown removes socket and PID" \
-    "yes" "$(grep -A 15 'def do_shutdown' "$TTS_SERVER" | grep -q 'os.unlink' && echo "yes" || echo "no")"
+    "yes" "$(grep -A 15 'def do_shutdown' "$TTS_SERVER" | stream_contains 'os.unlink' && echo "yes" || echo "no")"
 
 # Daemon: signal handlers for clean shutdown
 check "daemon: SIGTERM handler" \
@@ -2920,16 +2924,16 @@ check "sim-local: all 4 sentences played" \
     "4" "$(grep -c '^PLAY:' "$_SIM_LOG" 2>/dev/null || true)"
 
 check "sim-local: sentence 1 played first" \
-    "yes" "$(sed -n '1p' "$_SIM_LOG" | grep -q 'PLAY:First sentence\.' && echo "yes" || echo "no")"
+    "yes" "$(sed -n '1p' "$_SIM_LOG" | stream_contains 'PLAY:First sentence\.' && echo "yes" || echo "no")"
 
 check "sim-local: sentence 2 played second" \
-    "yes" "$(sed -n '2p' "$_SIM_LOG" | grep -q 'PLAY:Second sentence\.' && echo "yes" || echo "no")"
+    "yes" "$(sed -n '2p' "$_SIM_LOG" | stream_contains 'PLAY:Second sentence\.' && echo "yes" || echo "no")"
 
 check "sim-local: sentence 3 played third" \
-    "yes" "$(sed -n '3p' "$_SIM_LOG" | grep -q 'PLAY:Third sentence\.' && echo "yes" || echo "no")"
+    "yes" "$(sed -n '3p' "$_SIM_LOG" | stream_contains 'PLAY:Third sentence\.' && echo "yes" || echo "no")"
 
 check "sim-local: sentence 4 played fourth" \
-    "yes" "$(sed -n '4p' "$_SIM_LOG" | grep -q 'PLAY:Fourth sentence\.' && echo "yes" || echo "no")"
+    "yes" "$(sed -n '4p' "$_SIM_LOG" | stream_contains 'PLAY:Fourth sentence\.' && echo "yes" || echo "no")"
 
 check "sim-local: no file-missing errors" \
     "0" "$(grep -c 'ERROR:file_missing' "$_SIM_LOG" 2>/dev/null || true)"
@@ -2954,7 +2958,7 @@ check "sim-local: real-world text plays all sentences (>=3)" \
     "yes" "$([ "$_PLAY_COUNT" -ge 3 ] && echo "yes" || echo "no")"
 
 check "sim-local: real-world first sentence starts with 'On this'" \
-    "yes" "$(head -1 "$_SIM_LOG" | grep -q 'PLAY:On this' && echo "yes" || echo "no")"
+    "yes" "$(head -1 "$_SIM_LOG" | stream_contains 'PLAY:On this' && echo "yes" || echo "no")"
 
 check "sim-local: real-world no errors" \
     "0" "$(grep -c 'ERROR:' "$_SIM_LOG" 2>/dev/null || true)"
@@ -3791,7 +3795,7 @@ echo "Hello world." | \
 
 _STATUS_EPOCH=$(head -1 "$_TESTTMP/just_aloud_status" 2>/dev/null || echo "0")
 check "STATUS_FILE epoch has fractional part" \
-    "yes" "$(echo "$_STATUS_EPOCH" | grep -q '\.' && echo "yes" || echo "no (got: $_STATUS_EPOCH)")"
+    "yes" "$(echo "$_STATUS_EPOCH" | stream_contains '\.' && echo "yes" || echo "no (got: $_STATUS_EPOCH)")"
 
 rm -rf "$_STUBS" "$_TESTTMP"
 
@@ -3825,9 +3829,9 @@ check "generate_audio: no clear_cache in success path" \
 # gc/cache cleanup should happen in handle_client (after response is sent)
 _HC_BODY=$(awk '/^def handle_client/{f=1} f{print} f && /^def [a-z_]/ && !/^def handle_client/{f=0}' "$TTS_SERVER")
 check "handle_client: gc.collect after response" \
-    "yes" "$(echo "$_HC_BODY" | grep -q 'gc.collect' && echo "yes" || echo "no")"
+    "yes" "$(echo "$_HC_BODY" | stream_contains 'gc.collect' && echo "yes" || echo "no")"
 check "handle_client: clear_cache after response" \
-    "yes" "$(echo "$_HC_BODY" | grep -q 'clear_cache' && echo "yes" || echo "no")"
+    "yes" "$(echo "$_HC_BODY" | stream_contains 'clear_cache' && echo "yes" || echo "no")"
 
 # ── 56. Bash JSON encoding (no Python fork per sentence) ──────────
 
@@ -3887,15 +3891,15 @@ _TDR_BODY=$(sed -n '/^tts_daemon_request() *{/,/^[a-z_]*() *{/p' "$SPEECH_BACKEN
 
 # Must use python socket (nc -U on macOS drops responses from Unix sockets)
 check "just-aloud.sh: tts_daemon_request uses python socket" \
-    "yes" "$(echo "$_TDR_BODY" | grep -q 'socket.AF_UNIX\|SOCK_STREAM' && echo "yes" || echo "no")"
+    "yes" "$(echo "$_TDR_BODY" | stream_contains 'socket.AF_UNIX\|SOCK_STREAM' && echo "yes" || echo "no")"
 
 # JSON request built with json_encode (bash, no extra fork)
 check "just-aloud.sh: tts_daemon_request uses json_encode for request" \
-    "yes" "$(echo "$_TDR_BODY" | grep -q 'json_encode' && echo "yes" || echo "no")"
+    "yes" "$(echo "$_TDR_BODY" | stream_contains 'json_encode' && echo "yes" || echo "no")"
 
 # Response parsing uses bash string ops
 check "just-aloud.sh: tts_daemon_request parses response without jq" \
-    "yes" "$(echo "$_TDR_BODY" | grep -q 'audio_file.*%%\|audio_file.*##' && echo "yes" || echo "no")"
+    "yes" "$(echo "$_TDR_BODY" | stream_contains 'audio_file.*%%\|audio_file.*##' && echo "yes" || echo "no")"
 
 # ── 58. WAV duration without afinfo (local mode) ─────────────────
 
@@ -3904,7 +3908,7 @@ section "WAV duration without afinfo (local mode)"
 # play_audio should compute duration from WAV header for local files
 # instead of forking afinfo + awk
 check "just-aloud.sh: play_audio uses stat for WAV duration" \
-    "yes" "$(sed -n '/^play_audio() *{/,/^[a-z_]*() *{/p' "$SPEAK_SH" | grep -q 'wav_duration\|stat -f' && echo "yes" || echo "no")"
+    "yes" "$(sed -n '/^play_audio() *{/,/^[a-z_]*() *{/p' "$SPEAK_SH" | stream_contains 'wav_duration\|stat -f' && echo "yes" || echo "no")"
 
 # Functional: create a real WAV file and verify duration calculation
 _WAV_TMP=$(mktemp "${TMPDIR:-/tmp/}just-aloud_test_XXXXXXXXXX.wav")
@@ -3960,7 +3964,7 @@ check "just-aloud.sh: _BASE_EPOCH set before pipeline" \
 
 # play_audio should use SECONDS-based epoch (no fork)
 check "just-aloud.sh: play_audio uses SECONDS-based epoch" \
-    "yes" "$(sed -n '/^play_audio() *{/,/^[a-z_]*() *{/p' "$SPEAK_SH" | grep -q 'SECONDS\|_BASE_EPOCH' && echo "yes" || echo "no")"
+    "yes" "$(sed -n '/^play_audio() *{/,/^[a-z_]*() *{/p' "$SPEAK_SH" | stream_contains 'SECONDS\|_BASE_EPOCH' && echo "yes" || echo "no")"
 
 # ── 61. Zero-fork wav_duration ───────────────────────────────────
 
@@ -4072,11 +4076,11 @@ check "respeak: remaining text is not full text (no restart)" \
 
 # The remaining text should contain sentence 3+ ("She sat down" or "There were")
 check "respeak: remaining text contains later sentences" \
-    "yes" "$(echo "$_REMAINING" | grep -q 'She sat down\|There were' && echo "yes" || echo "no")"
+    "yes" "$(echo "$_REMAINING" | stream_contains 'She sat down\|There were' && echo "yes" || echo "no")"
 
 # The remaining text should NOT start with sentence 1
 check "respeak: remaining text does not contain first sentence" \
-    "no" "$(echo "$_REMAINING" | grep -q 'morning light' && echo "yes" || echo "no")"
+    "no" "$(echo "$_REMAINING" | stream_contains 'morning light' && echo "yes" || echo "no")"
 
 # Simulate near end of last sentence: offset=249, len=98, 90% through
 _start_epoch2=$(echo "$_now_epoch" | awk '{printf "%.3f", $1 - 3.6}')
@@ -4154,13 +4158,13 @@ check "JustAloud.swift: validateAPIKey function exists" \
     "yes" "$(grep -q 'func validateAPIKey' "$SCRIPT_DIR/JustAloud.swift" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: validates key via /v1/user/subscription" \
-    "yes" "$(awk '/func validateAPIKey/,/^    }/' "$SCRIPT_DIR/JustAloud.swift" | grep -q 'v1/user/subscription' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func validateAPIKey/,/^    }/' "$SCRIPT_DIR/JustAloud.swift" | stream_contains 'v1/user/subscription' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: showAPIKeyDialog calls validateAPIKey" \
-    "yes" "$(awk '/func showAPIKeyDialog/,/^    }/' "$SCRIPT_DIR/JustAloud.swift" | grep -q 'validateAPIKey' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func showAPIKeyDialog/,/^    }/' "$SCRIPT_DIR/JustAloud.swift" | stream_contains 'validateAPIKey' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: showAPIKeyDialog loops on validation failure" \
-    "yes" "$(awk '/func showAPIKeyDialog/,/^    }/' "$SCRIPT_DIR/JustAloud.swift" | grep -q 'while true' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func showAPIKeyDialog/,/^    }/' "$SCRIPT_DIR/JustAloud.swift" | stream_contains 'while true' && echo "yes" || echo "no")"
 
 check "install.command: validate_api_key function exists" \
     "yes" "$(grep -q '^validate_api_key()' "$SCRIPT_DIR/install.command" && echo "yes" || echo "no")"
@@ -4239,7 +4243,7 @@ if $_QP_COMPILED; then
     _QP_LINE2=$(echo "$_TIMEOUT_OUT" | sed -n '2p')
 
     check "play-queue: outputs duration as first line" \
-        "yes" "$(echo "$_QP_LINE1" | grep -qE '^[0-9]+\.[0-9]+$' && echo "yes" || echo "no")"
+        "yes" "$(echo "$_QP_LINE1" | stream_contains -E '^[0-9]+\.[0-9]+$' && echo "yes" || echo "no")"
 
     check "play-queue: outputs DONE as second line" \
         "DONE" "$_QP_LINE2"
@@ -4256,9 +4260,9 @@ if $_QP_COMPILED; then
         _QP_S4=$(sed -n '4p' "$_QP_STATUS")
 
         check "play-queue: STATUS_FILE line 1 is epoch" \
-            "yes" "$(echo "$_QP_S1" | grep -qE '^[0-9]+\.[0-9]+$' && echo "yes" || echo "no")"
+            "yes" "$(echo "$_QP_S1" | stream_contains -E '^[0-9]+\.[0-9]+$' && echo "yes" || echo "no")"
         check "play-queue: STATUS_FILE line 2 is duration" \
-            "yes" "$(echo "$_QP_S2" | grep -qE '^[0-9]+\.[0-9]+$' && echo "yes" || echo "no")"
+            "yes" "$(echo "$_QP_S2" | stream_contains -E '^[0-9]+\.[0-9]+$' && echo "yes" || echo "no")"
         check "play-queue: STATUS_FILE line 3 is offset" \
             "0" "$_QP_S3"
         check "play-queue: STATUS_FILE line 4 is sent_len" \
@@ -4318,7 +4322,7 @@ check "just-aloud.sh: pause milliseconds remain exact at every speed" \
     "yes" "$(grep -q '^_PAUSE_MS=\$SENTENCE_PAUSE$' "$SPEAK_SH" && echo "yes" || echo "no")"
 
 check "just-aloud.sh: afplay fallback applies sentence pause" \
-    "yes" "$(awk '/Fallback: afplay/,/PLAY_PID=/' "$SPEAK_SH" | grep -q 'ARGV\[0\].*1000' && echo "yes" || echo "no")"
+    "yes" "$(awk '/Fallback: afplay/,/PLAY_PID=/' "$SPEAK_SH" | stream_contains 'ARGV\[0\].*1000' && echo "yes" || echo "no")"
 
 check "just-aloud.sh: play_audio passes pause to queue player (6 fields)" \
     "yes" "$(grep -q 'STATUS_FILE.*{3:-0}.*>&7' "$SPEAK_SH" && echo "yes" || echo "no")"
@@ -4343,13 +4347,13 @@ check "JustAloud.swift: Sentence Pause menu item shows current value" \
     "yes" "$(grep -Fq 'button.title = "\(config.sentencePause) ms"' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: Sentence Pause offers a continuous native slider" \
-    "yes" "$(awk '/func buildSentencePauseSliderItem/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'slider.isContinuous = true' && grep -q 'func sentencePauseSliderChanged' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
+    "yes" "$(awk '/func buildSentencePauseSliderItem/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'slider.isContinuous = true' && grep -q 'func sentencePauseSliderChanged' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: Sentence Pause dragging does not rebuild the menu" \
-    "yes" "$(! awk '/func setSentencePause|func sentencePauseSliderChanged/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'rebuildMenu()' && echo "yes" || echo "no")"
+    "yes" "$(! awk '/func setSentencePause|func sentencePauseSliderChanged/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'rebuildMenu()' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: Sentence Pause supports custom text input" \
-    "yes" "$(awk '/func editSentencePause/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'NSTextField' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func editSentencePause/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'NSTextField' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: menu-bar item explicitly restores visibility" \
     "yes" "$(grep -q 'statusItem.isVisible = true' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
@@ -4367,7 +4371,7 @@ check "JustAloud.swift: menu-bar remains movable with persisted native position"
     "yes" "$(grep -q 'statusItemAutosaveName = "JustAloudMenuBar"' "$SETTINGS_SWIFT" && grep -q 'statusItem.autosaveName = statusItemAutosaveName' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: menu-bar uses system-adaptive template rendering" \
-    "yes" "$(grep -q 'configured.isTemplate = true' "$SETTINGS_SWIFT" && ! grep -q 'button.contentTintColor' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
+    "yes" "$(grep -q 'configured.isTemplate = true' "$SETTINGS_SWIFT" && ! awk '/func applicationDidFinishLaunching/,/^    }/' "$SETTINGS_SWIFT" | stream_contains 'button\.contentTintColor' && ! grep -q 'statusItem.*button.*contentTintColor' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: menu-bar never imports Speak11's position" \
     "yes" "$(! grep -q 'NSStatusItem Preferred Position com.speak11.status-item' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
@@ -4376,7 +4380,7 @@ check "JustAloud.swift: menu-bar has a visible text fallback" \
     "yes" "$(grep -q 'button.title = "JA"' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: launch never prompts for Accessibility" \
-    "yes" "$(awk '/func applicationDidFinishLaunching/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'requestAccessibility' && echo "no" || echo "yes")"
+    "yes" "$(awk '/func applicationDidFinishLaunching/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'requestAccessibility' && echo "no" || echo "yes")"
 
 check "JustAloud.swift: playback menu has no persistent Accessibility warning" \
     "yes" "$(! grep -Eq 'Review Accessibility for|Enable Accessibility for' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
@@ -4388,22 +4392,22 @@ check "JustAloud.swift: download arrow is separate from playback-only enablement
     "yes" "$(grep -q 'symbol: "arrow.down.to.line"' "$SETTINGS_SWIFT" && grep -q 'playbackButtons + \[download\]' "$SETTINGS_SWIFT" && grep -q 'latestRecording != nil' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: Accessibility action ignores an existing grant" \
-    "yes" "$(awk '/func requestAccessibility/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'guard !AXIsProcessTrusted' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func requestAccessibility/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'guard !AXIsProcessTrusted' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: launch silently observes manual Accessibility grants" \
-    "yes" "$(awk '/func applicationDidFinishLaunching/,/^    \}/' "$SETTINGS_SWIFT" | grep -Eq 'if .*!AXIsProcessTrusted\(\).*startAccessibilityPolling\(\)' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func applicationDidFinishLaunching/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains -E 'if .*!AXIsProcessTrusted\(\).*startAccessibilityPolling\(\)' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: Accessibility polling never prompts" \
-    "yes" "$(awk '/func startAccessibilityPolling/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'AXIsProcessTrusted()' && ! awk '/func startAccessibilityPolling/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'AXIsProcessTrustedWithOptions' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func startAccessibilityPolling/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'AXIsProcessTrusted()' && ! awk '/func startAccessibilityPolling/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'AXIsProcessTrustedWithOptions' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: user opens Accessibility Settings without an automatic prompt" \
-    "yes" "$(awk '/func requestAccessibility/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'Privacy_Accessibility' && echo "yes" || echo "no")"
+    "yes" "$(awk '/func requestAccessibility/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'Privacy_Accessibility' && echo "yes" || echo "no")"
 
 check "JustAloud.swift: Open at Login uses native ServiceManagement" \
     "yes" "$(grep -q 'import ServiceManagement' "$SETTINGS_SWIFT" && grep -q 'SMAppService.mainApp.register' "$SETTINGS_SWIFT" && grep -q 'SMAppService.mainApp.unregister' "$SETTINGS_SWIFT" && echo "yes" || echo "no")"
 
 check "JustAloud.swift: Open at Login is user-controlled" \
-    "yes" "$(grep -q 'Toggle("Open at Login"' "$SETTINGS_SWIFT" && ! awk '/func applicationDidFinishLaunching/,/^    \}/' "$SETTINGS_SWIFT" | grep -q 'SMAppService.mainApp.register' && echo "yes" || echo "no")"
+    "yes" "$(grep -q 'Toggle("Open at Login"' "$SETTINGS_SWIFT" && ! awk '/func applicationDidFinishLaunching/,/^    \}/' "$SETTINGS_SWIFT" | stream_contains 'SMAppService.mainApp.register' && echo "yes" || echo "no")"
 
 # just-aloud-audio.swift: pause_ms field in protocol
 check "just-aloud-audio.swift: maxSplits is 7 (8 fields including stream format)" \
@@ -5624,7 +5628,7 @@ check "just-aloud.sh: calls normalize.py" \
     "yes" "$(grep -q 'normalize\.py' "$SPEAK_SH" && echo "yes" || echo "no")"
 
 check "normalize.py: exists and is executable-compatible" \
-    "yes" "$([ -f "$SCRIPT_DIR/normalize.py" ] && head -1 "$SCRIPT_DIR/normalize.py" | grep -q 'python' && echo "yes" || echo "no")"
+    "yes" "$([ -f "$SCRIPT_DIR/normalize.py" ] && head -1 "$SCRIPT_DIR/normalize.py" | stream_contains 'python' && echo "yes" || echo "no")"
 
 # ── LaTeX mode ───────────────────────────────────────────────────
 
