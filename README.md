@@ -16,12 +16,12 @@
 </p>
 
 <p align="center">
-<a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.2/Just-Aloud-1.1.2.dmg"><img src="docs/assets/downloads/download_1.svg" width="240" height="48" alt="Download for macOS"></a>
+<a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.4/Just-Aloud-1.1.4.dmg"><img src="docs/assets/downloads/download_1.svg" width="240" height="48" alt="Download for macOS"></a>
 </p>
 
-<p align="center"><a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.2/Just-Aloud-1.1.2.dmg">DMG · v1.1.2 · Universal · macOS 13+</a></p>
+<p align="center"><a href="https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.4/Just-Aloud-1.1.4.dmg">DMG · v1.1.4 · Universal · macOS 13+</a></p>
 
-<p align="center"><a href="#homebrew-installation">Install with Homebrew</a> · <a href="https://github.com/Kian-hdr/just-aloud/releases/tag/just-aloud-v1.1.2">Release notes</a></p>
+<p align="center"><a href="#homebrew-installation">Install with Homebrew</a> · <a href="https://github.com/Kian-hdr/just-aloud/releases/tag/just-aloud-v1.1.4">Release notes</a></p>
 
 Just Aloud reads selected text from your Mac’s menu bar. Use ElevenLabs, built-in
 macOS speech, optional Kokoro, or an adapter for a speech provider you choose.
@@ -103,15 +103,24 @@ recording. The most recent completed recording is available for one hour after p
 
 ### Menu layout
 
-Playback controls stay at the top, followed by Voice, Speed, and Sentence Pause.
-Open Settings or quit with the buttons at the bottom of the menu.
-[View the playback menu](Documentation/Screenshots/menu-dark.png).
-A meter above **Settings** fills as ElevenLabs credits are used.
-The exact number of credits left appears directly below it. General Settings
-shows credits used, credits remaining, the plan allowance, and the reset date
-when ElevenLabs provides it. Hover for the exact balance and
-refresh time. If a refresh fails, the last verified balance is marked **Last
-known**. With no verified balance, the row shows the current status.
+Playback controls stay at the top, followed by Voice, Speed, Sentence Pause,
+and ElevenLabs usage. The Voice submenu chevron points toward the side where
+the submenu opens. Open Settings or quit with the plain buttons at the bottom.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Documentation/Screenshots/menu-dark.png">
+    <img src="Documentation/Screenshots/menu-light.png" width="430" alt="Just Aloud playback controls and credit usage">
+  </picture>
+</p>
+
+The usage meter fills as ElevenLabs credits are used, while the percentage
+shows what is left. The exact number of credits left appears underneath.
+General Settings shows credits used, credits remaining, the plan allowance,
+and the reset date when ElevenLabs provides it. Hover for the exact balance
+and refresh time. If a refresh fails, the menu keeps the last verified
+balance and the details show its freshness. With no verified balance,
+the row shows the current status.
 
 Usage refreshes only read ElevenLabs'
 [subscription endpoint](https://elevenlabs.io/docs/api-reference/user/subscription/get/).
@@ -145,7 +154,7 @@ no longer have main-menu controls. Unsupported model options are not sent.
 
 ### Direct download
 
-Download [Just-Aloud-1.1.2.dmg](https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.2/Just-Aloud-1.1.2.dmg),
+Download [Just-Aloud-1.1.4.dmg](https://github.com/Kian-hdr/just-aloud/releases/download/just-aloud-v1.1.4/Just-Aloud-1.1.4.dmg),
 open the disk image, and drag **Just Aloud.app** onto **Applications**.
 Eject the disk image and open Just Aloud from Applications. No Homebrew or
 installation script is required. Releases use Developer ID signing and are notarized by Apple.

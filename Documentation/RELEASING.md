@@ -13,7 +13,7 @@ NOTARY_PROFILE="<existing Keychain profile>" ./scripts/notarize.sh
 python3 -m venv build/packaging
 build/packaging/bin/pip install -r scripts/packaging-requirements.txt
 PACKAGING_PYTHON=build/packaging/bin/python ./scripts/package-dmg.sh
-NOTARY_PROFILE="<existing Keychain profile>" ./scripts/notarize-dmg.sh artifacts/Just-Aloud-1.1.2.dmg
+NOTARY_PROFILE="<existing Keychain profile>" ./scripts/notarize-dmg.sh artifacts/Just-Aloud-1.1.4.dmg
 ```
 
 Notarization must report Accepted. Inspect both notary logs, validate the stapled
