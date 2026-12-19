@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.3
+
+- Align the ElevenLabs usage meter with the playback slider tracks and give the usage section more vertical breathing room.
+- Align the Settings and Quit button hover highlights with the menu's inset edges and center both actions in a roomier footer.
+
 ## 1.1.2
 
 - Restore blue fill to the menu bar’s usage meter, speed slider, and sentence pause slider.

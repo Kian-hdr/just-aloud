@@ -549,8 +549,14 @@ private let hotkeyCallback: CGEventTapCallBack = { _, type, event, _ in
 
 // MARK: - App delegate
 
-// ElevenLabs retains the legacy character_* field names for subscription usage.
-// This read-only response is deliberately independent of the synthesis pipeline.
+private enum PlaybackMenuLayout {
+    static let width: CGFloat = 280
+    static let contentInset: CGFloat = 18
+    static let trackInset: CGFloat = 40
+    static let trackWidth: CGFloat = 198
+    static let footerInset: CGFloat = 16
+}
+
 private final class MenuPlaybackSlider: NSSlider {
     override class var cellClass: AnyClass? {
         get { MenuPlaybackSliderCell.self }
@@ -599,6 +605,8 @@ private final class MenuUsageMeter: NSView {
     }
 }
 
+// ElevenLabs retains the legacy character_* field names for subscription usage.
+// This read-only response is deliberately independent of the synthesis pipeline.
 private struct CreditUsageResponse: Decodable {
     let used: Int
     let limit: Int?
@@ -3319,7 +3327,7 @@ private struct JustAloudWelcomeView: View {
     private func buildPlaybackFooter() -> NSMenuItem {
         let item = NSMenuItem()
         item.tag = 1_000
-        let footer = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 28))
+        let footer = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width, height: 34))
         let settings = NSButton(title: "Settings", target: self, action: #selector(showSettings))
         let gear = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         settings.image = gear?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium))
@@ -3335,17 +3343,17 @@ private struct JustAloudWelcomeView: View {
             button.bezelStyle = .recessed
             button.showsBorderOnlyWhileMouseInside = true
             button.controlSize = .small
-            button.font = .menuFont(ofSize: 12)
+            button.font = .menuFont(ofSize: 13)
             button.translatesAutoresizingMaskIntoConstraints = false
             footer.addSubview(button)
         }
         quit.attributedTitle = NSAttributedString(
             string: quit.title, attributes: [.font: NSFont.menuFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor])
         NSLayoutConstraint.activate([
-            settings.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 5),
+            settings.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: PlaybackMenuLayout.footerInset),
             settings.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
             settings.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
-            quit.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -5),
+            quit.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -PlaybackMenuLayout.footerInset),
             quit.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
             quit.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
         ])
@@ -3678,26 +3686,29 @@ private struct JustAloudWelcomeView: View {
         let item = NSMenuItem(title: "Credits", action: nil, keyEquivalent: "")
         item.tag = 999
         item.isEnabled = false
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 49))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width, height: 72))
+        let contentWidth = PlaybackMenuLayout.width - 2 * PlaybackMenuLayout.contentInset
 
         let heading = NSTextField(labelWithString: "ElevenLabs usage")
         heading.font = .systemFont(ofSize: 11, weight: .semibold)
-        heading.frame = NSRect(x: 18, y: 32, width: 149, height: 15)
+        heading.frame = NSRect(x: PlaybackMenuLayout.contentInset, y: 48, width: 149, height: 15)
         view.addSubview(heading)
 
         let percentage = NSTextField(labelWithString: "")
         percentage.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         percentage.alignment = .right
-        percentage.frame = NSRect(x: 176, y: 32, width: 86, height: 15)
+        percentage.frame = NSRect(x: PlaybackMenuLayout.width - PlaybackMenuLayout.contentInset - 86,
+                                  y: 48, width: 86, height: 15)
         percentage.setAccessibilityElement(false)
         view.addSubview(percentage)
 
-        let meter = MenuUsageMeter(frame: NSRect(x: 18, y: 22, width: 244, height: 6))
+        let meter = MenuUsageMeter(frame: NSRect(x: PlaybackMenuLayout.trackInset, y: 33,
+                                                width: PlaybackMenuLayout.trackWidth, height: 6))
         meter.setAccessibilityElement(false)
         view.addSubview(meter)
 
         let label = NSTextField(labelWithString: "")
-        label.frame = NSRect(x: 18, y: 2, width: 244, height: 14)
+        label.frame = NSRect(x: PlaybackMenuLayout.contentInset, y: 8, width: contentWidth, height: 16)
         label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
@@ -3853,7 +3864,7 @@ private struct JustAloudWelcomeView: View {
 
     private func buildElSpeedSliderItem() -> NSMenuItem {
         let menuItem = NSMenuItem()
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 66))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width, height: 66))
         let effectiveSpeed = min(max(config.speed * config.playbackSpeed,
                                      minEffectiveSpeed), maxEffectiveSpeed)
 
@@ -3878,7 +3889,8 @@ private struct JustAloudWelcomeView: View {
                               maxValue: maxEffectiveSpeed,
                               target: self,
                               action: #selector(speedSliderChanged(_:)))
-        slider.frame = NSRect(x: 40, y: 12, width: 198, height: 22)
+        slider.frame = NSRect(x: PlaybackMenuLayout.trackInset, y: 12,
+                              width: PlaybackMenuLayout.trackWidth, height: 22)
         slider.autoresizingMask = [.width]
         slider.isContinuous = true
         slider.altIncrementValue = speedStep
@@ -3905,7 +3917,7 @@ private struct JustAloudWelcomeView: View {
 
     private func buildSentencePauseSliderItem() -> NSMenuItem {
         let menuItem = NSMenuItem()
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 66))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: PlaybackMenuLayout.width, height: 66))
         let value = min(max(config.sentencePause, 0), sentencePauseMaximum)
 
         let title = NSTextField(labelWithString: "Sentence Pause")
@@ -3929,7 +3941,8 @@ private struct JustAloudWelcomeView: View {
 
         let slider = MenuPlaybackSlider(value: Double(value), minValue: 0, maxValue: Double(sentencePauseMaximum),
                               target: self, action: #selector(sentencePauseSliderChanged(_:)))
-        slider.frame = NSRect(x: 40, y: 12, width: 198, height: 22)
+        slider.frame = NSRect(x: PlaybackMenuLayout.trackInset, y: 12,
+                              width: PlaybackMenuLayout.trackWidth, height: 22)
         slider.autoresizingMask = [.width]
         slider.isContinuous = true
         slider.altIncrementValue = sentencePauseSliderStep
@@ -3983,6 +3996,22 @@ private struct JustAloudWelcomeView: View {
         check(creditsStatusLabel?.stringValue == "17,550 credits left", "exact remaining credits")
         check(creditsMeter?.fractionUsed == 0.415 && creditsMeter?.isHidden == false, "meter fills as credits are used")
         check(creditsPercentage?.stringValue == "42% used", "readable usage percentage")
+        let creditsView = creditsMenuItem!.view!
+        let creditsHeading = creditsView.subviews.compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "ElevenLabs usage" }!
+        let sliders = menu.items.compactMap { $0.view }
+            .flatMap { $0.subviews.compactMap { $0 as? MenuPlaybackSlider } }
+        check(sliders.count == 2 && sliders.allSatisfy {
+            $0.frame.minX == creditsMeter!.frame.minX && $0.frame.width == creditsMeter!.frame.width
+        }, "usage meter shares both playback slider track guides")
+        check(creditsView.frame.height == 72 && creditsView.frame.maxY - creditsHeading.frame.maxY >= 8 &&
+              creditsStatusLabel!.frame.minY >= 8, "usage section has balanced outer padding")
+        check(creditsHeading.frame.minY - creditsMeter!.frame.maxY >= 8 &&
+              creditsMeter!.frame.minY - creditsStatusLabel!.frame.maxY >= 8,
+              "usage heading, meter and remaining balance have consistent vertical gaps")
+        check(creditsHeading.frame.minX == creditsStatusLabel!.frame.minX &&
+              creditsPercentage!.frame.maxX == creditsStatusLabel!.frame.maxX,
+              "usage labels and percentage share aligned content edges")
         settingsPresentation = SettingsPresentation()
         renderCreditsStatus()
         check(settingsPresentation?.creditUsage.used == 12450 &&
@@ -4157,7 +4186,17 @@ private struct JustAloudWelcomeView: View {
             let footer = menu.item(withTag: 1_000)?.view
             let actions = footer?.subviews.compactMap { $0 as? NSButton }
             check(actions?.map(\.title) == ["Settings", "Quit"], "shared playback footer contains both actions")
-            check(footer?.frame.height == 28, "playback footer uses one compact row")
+            check(footer?.frame.height == 34, "playback footer has breathing room in one row")
+            footer?.layoutSubtreeIfNeeded()
+            let settingsButton = actions!.first!
+            let quitButton = actions!.last!
+            check(settingsButton.frame.minX == 16 && quitButton.frame.maxX == 264,
+                  "footer highlight edges align with the menu dividers")
+            check(settingsButton.frame.midY == 17 && quitButton.frame.midY == 17 &&
+                  settingsButton.frame.minY >= 5 && quitButton.frame.minY >= 5,
+                  "footer actions are vertically centered with balanced insets")
+            check(actions!.allSatisfy { $0.showsBorderOnlyWhileMouseInside && $0.bezelStyle == .recessed },
+                  "both footer actions keep the same native hover treatment")
             check(actions?.first?.image != nil && actions?.first?.action == #selector(showSettings), "gear opens Settings")
             check(actions?.last?.image != nil && actions?.last?.imagePosition == .imageTrailing &&
                   actions?.last?.action == #selector(quitFromPlaybackMenu), "Quit uses a trailing icon")
@@ -4897,7 +4936,7 @@ private struct JustAloudWelcomeView: View {
         }
         meter.isHidden = fractionUsed == nil
         meter.fractionUsed = fractionUsed ?? 0
-        label.setFrameOrigin(NSPoint(x: label.frame.minX, y: fractionUsed == nil ? 12 : 2))
+        label.setFrameOrigin(NSPoint(x: label.frame.minX, y: fractionUsed == nil ? 24 : 8))
         creditsPercentage?.stringValue = usageSummary
         label.stringValue = title
         if (title as NSString).size(withAttributes: [.font: label.font!]).width > label.frame.width,
