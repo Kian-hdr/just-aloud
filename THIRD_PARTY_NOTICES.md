@@ -15,6 +15,8 @@ local-TTS components are downloaded into the user's private data directory.
 | AppKit/Cocoa, ApplicationServices, CoreAudio, AVFoundation, Foundation, Security | macOS SDK | Apple platform terms | System frameworks, not bundled |
 | ElevenLabs API | `api.elevenlabs.io` | ElevenLabs service terms | External network service |
 
+The signed app bundles [Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0). Its complete upstream license and component notices ship as `Sparkle-LICENSE.txt` in app resources.
+
 ## Repository automation
 
 The CI and release definitions pin `actions/checkout` v4.3.1 to commit

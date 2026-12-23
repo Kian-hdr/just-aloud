@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.5
+
+- Center the Play/Pause button between Back and Forward, with Stop and Download recording at the edges.
+- Add Sparkle update discovery and a Check for Updates command to the signed app.
+
 ## 1.1.4
 
 - Integrate the ElevenLabs usage display into the playback controls with matching title and value typography, scale alignment, and spacing.

@@ -7,6 +7,9 @@ import Security
 import ServiceManagement
 import MediaPlayer
 import OSLog
+#if canImport(Sparkle)
+import Sparkle
+#endif
 
 // Explicit offline UI inspection mode. Normal launches are unaffected. Release
 // screenshots use an isolated config/defaults suite and never real credentials.
@@ -921,6 +924,9 @@ private final class SettingsPresentation: ObservableObject {
     var testFallback: () -> Void = {}
     var openKeyboardAccess: () -> Void = {}
     var restartApp: () -> Void = {}
+    #if canImport(Sparkle)
+    var checkForUpdates: () -> Void = {}
+    #endif
     var openWelcome: () -> Void = {}
     var importSpeak11: () -> Void = {}
     var openProviderFolder: () -> Void = {}
@@ -1410,6 +1416,12 @@ private struct JustAloudSettingsView: View {
                     .controlSize(.regular)
                 }
             }
+            #if canImport(Sparkle)
+            Section("Software Updates") {
+                Button("Check for Updates…", action: presentation.checkForUpdates)
+                    .disabled(offlinePreview)
+            }
+            #endif
             Section("About") {
                 LabeledContent("Copyright") {
                     Text("© 2026 Kian Konrad").textSelection(.enabled)
@@ -1675,6 +1687,13 @@ private struct JustAloudWelcomeView: View {
 
 @objc final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
+    #if canImport(Sparkle)
+    private var updaterController: SPUStandardUpdaterController?
+
+    @objc private func checkForUpdates() {
+        updaterController?.checkForUpdates(nil)
+    }
+    #endif
     fileprivate var playbackShortcut = PlaybackShortcut.load()
     fileprivate var rightShiftPressCount = ShortcutPressCount(
         rawValue: welcomeDefaults.integer(forKey: "rightShiftStartPressCount")) ?? .double
@@ -1776,6 +1795,11 @@ private struct JustAloudWelcomeView: View {
             }
         }
         appDelegateRef = self
+        #if canImport(Sparkle)
+        if !offlinePreview {
+            updaterController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        }
+        #endif
         installStandardEditMenu()
         installHotkey()
         installMediaCommands()
@@ -1834,6 +1858,13 @@ private struct JustAloudWelcomeView: View {
             command.target = self
             applicationMenu.addItem(command)
         }
+        #if canImport(Sparkle)
+        if let updaterController {
+            let update = NSMenuItem(title: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
+            update.target = updaterController
+            applicationMenu.addItem(update)
+        }
+        #endif
         applicationMenu.addItem(.separator())
         applicationMenu.addItem(settingsMenuItem())
         applicationMenu.addItem(.separator())
@@ -3743,6 +3774,9 @@ private struct JustAloudWelcomeView: View {
             presentation.testFallback = { [weak self] in self?.testOfflineVoice() }
             presentation.openKeyboardAccess = { [weak self] in self?.requestAccessibility() }
             presentation.restartApp = { [weak self] in self?.restartApplication() }
+            #if canImport(Sparkle)
+            presentation.checkForUpdates = { [weak self] in self?.checkForUpdates() }
+            #endif
             presentation.openWelcome = { [weak self] in self?.showWelcome() }
             presentation.importSpeak11 = { [weak self] in self?.migrateFromSpeak11() }
             presentation.openProviderFolder = { [weak self] in self?.openProviderFolder() }

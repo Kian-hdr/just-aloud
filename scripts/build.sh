@@ -19,14 +19,22 @@ if [ -d "$APP" ]; then
     /bin/rm -rf "$APP"
 fi
 mkdir -p "$MACOS" "$RESOURCES" "$SWIFT_CACHE"
+SPARKLE=$("$ROOT/scripts/sparkle.sh" "${SPARKLE_CACHE:-$BUILD_DIR/sparkle}")
 for arch in arm64 x86_64; do
     xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" "${SWIFT_OPTIMIZATION:--Osize}" \
+        -F "$SPARKLE" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
         "$ROOT/JustAloud.swift" -o "$BUILD_DIR/JustAloud-$arch"
     xcrun swiftc -target "$arch-apple-macos13.0" -module-cache-path "$SWIFT_CACHE" "${SWIFT_OPTIMIZATION:--O}" \
         "$ROOT/just-aloud-audio.swift" -o "$BUILD_DIR/just-aloud-audio-$arch"
 done
 xcrun lipo -create "$BUILD_DIR/JustAloud-arm64" "$BUILD_DIR/JustAloud-x86_64" -output "$MACOS/JustAloud"
 xcrun lipo -create "$BUILD_DIR/just-aloud-audio-arm64" "$BUILD_DIR/just-aloud-audio-x86_64" -output "$RESOURCES/just-aloud-audio"
+
+mkdir -p "$CONTENTS/Frameworks"
+ditto --norsrc --noextattr "$SPARKLE/Sparkle.framework" "$CONTENTS/Frameworks/Sparkle.framework"
+SPARKLE_FRAMEWORK="$CONTENTS/Frameworks/Sparkle.framework"
+rm -rf "$SPARKLE_FRAMEWORK/Versions/B/XPCServices" "$SPARKLE_FRAMEWORK/XPCServices"
+cp "$SPARKLE/LICENSE" "$RESOURCES/Sparkle-LICENSE.txt"
 
 cp "$ROOT/just-aloud.sh" "$RESOURCES/just-aloud"
 cp "$ROOT/speech-backend.sh" "$RESOURCES/speech-backend.sh"
@@ -62,6 +70,13 @@ cat > "$CONTENTS/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
+  <key>SUFeedURL</key><string>https://raw.githubusercontent.com/Kian-hdr/just-aloud/main/appcast.xml</string>
+  <key>SUPublicEDKey</key><string>tAdS0AizA7tcWYVpRJOI0MGAznDvnFkZUX7rx1Q3ThM=</string>
+  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUAutomaticallyUpdate</key><false/>
+  <key>SUAllowsAutomaticUpdates</key><false/>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+  <key>SURequireSignedFeed</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>© 2026 Kian Konrad. Just Aloud brand artwork reserved.</string>
 </dict></plist>

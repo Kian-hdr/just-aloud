@@ -12,6 +12,10 @@ security find-identity -v -p codesigning | grep -Fq "$IDENTITY" || {
 xattr -cr "$APP"
 
 # Nested Mach-O files first, outer app last. --deep is never used to sign.
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+for component in "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE"; do
+    codesign --force --timestamp="$TIMESTAMP_URL" --options runtime --sign "$IDENTITY" "$component"
+done
 codesign --force --timestamp="$TIMESTAMP_URL" --options runtime --sign "$IDENTITY" "$APP/Contents/Resources/just-aloud-audio"
 codesign --force --timestamp="$TIMESTAMP_URL" --options runtime --sign "$IDENTITY" "$APP/Contents/MacOS/JustAloud"
 codesign --force --timestamp="$TIMESTAMP_URL" --options runtime --sign "$IDENTITY" "$APP"
