@@ -2924,7 +2924,7 @@ private struct JustAloudWelcomeView: View {
         let forward = mediaButton(symbol: "goforward.10", pointSize: 18, label: "Forward 10 seconds", action: #selector(seekForward))
         let stop = mediaButton(symbol: "stop.fill", pointSize: 15, label: "Stop", action: #selector(stopPlayback))
         playPauseButton = playPause
-        playbackButtons = [back, playPause, forward, stop]
+        playbackButtons = [stop, back, playPause, forward]
         let download = mediaButton(symbol: "arrow.down.to.line", pointSize: 18,
                                    label: "Download recording", action: #selector(downloadRecording))
         downloadButton = download
@@ -4470,6 +4470,18 @@ private struct JustAloudWelcomeView: View {
                 check(menu.item(withTitle: title) == nil, "configuration not at root: \(title)")
             }
             check(menu.items.first?.view?.frame.size == NSSize(width: 280, height: 52), "media dimensions preserved")
+            let mediaRow = menu.items.first!.view!
+            mediaRow.layoutSubtreeIfNeeded()
+            let mediaStack = mediaRow.subviews.compactMap { $0 as? NSStackView }.first!
+            let mediaButtons = mediaStack.arrangedSubviews.compactMap { $0 as? NSButton }
+            check(mediaButtons.map(\.action) == [#selector(stopPlayback), #selector(seekBackward),
+                                               #selector(togglePlaybackPause), #selector(seekForward),
+                                               #selector(downloadRecording)], "media player action order")
+            let centers = mediaButtons.map { mediaRow.convert($0.bounds, from: $0).midX }
+            check(abs(centers[2] - mediaRow.bounds.midX) <= 1, "play/pause is centered in the menu")
+            check(abs(centers[0] + centers[4] - 2 * centers[2]) <= 1 &&
+                  abs(centers[1] + centers[3] - 2 * centers[2]) <= 1,
+                  "outer actions and seek controls are symmetric around play/pause")
             check(menu.items.compactMap(\.view).contains { $0.viewWithTag(4201) != nil }, "pause slider remains at root")
             check(menu.indexOfItem(withTag: 999) + 2 == menu.indexOfItem(withTag: 1_000), "credits above the playback footer")
             check(menu.item(withTag: 999)?.isHidden == false, "credit status always visible")
