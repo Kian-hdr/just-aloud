@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       publish:
-        description: Publish a GitHub release after signing and notarization
+        description: Prepare a draft GitHub release after signing and notarization
         required: true
         default: false
         type: boolean
@@ -74,9 +74,9 @@ jobs:
           "$RUNNER_TEMP/packaging/bin/pip" install -r scripts/packaging-requirements.txt
           PACKAGING_PYTHON="$RUNNER_TEMP/packaging/bin/python" ./scripts/package-dmg.sh
           ./scripts/notarize-dmg.sh "artifacts/Just-Aloud-$VERSION.dmg"
-      - name: Publish GitHub release
+      - name: Prepare draft GitHub release for local Sparkle signing and qualification
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          gh release create "just-aloud-v$VERSION" "artifacts/Just-Aloud-$VERSION.dmg" "artifacts/Just-Aloud-$VERSION.dmg.sha256" --verify-tag --title "Just Aloud $VERSION" --notes-file "Documentation/RELEASE-$VERSION.md"
+          gh release create "just-aloud-v$VERSION" "artifacts/Just-Aloud-$VERSION.dmg" "artifacts/Just-Aloud-$VERSION.dmg.sha256" "artifacts/Just-Aloud-$VERSION.zip" "artifacts/Just-Aloud-$VERSION.zip.sha256" --draft --verify-tag --title "Just Aloud $VERSION" --notes-file "Documentation/RELEASE-$VERSION.md"

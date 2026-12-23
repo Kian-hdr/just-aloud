@@ -315,6 +315,8 @@ Launchpad, and About can select the Aqua, Dark Aqua, or tintable rendition.
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md): dependency audit
 - [`CHANGES.md`](CHANGES.md): downstream changes from Speak11 `v1.1.0`
 
+Created by Kian Konrad, based on Stefano Martiniani’s Speak11.
+
 The Just Aloud name, icon, menu-bar artwork, and original brand artwork are
 © 2026 Kian Konrad, all rights reserved. Source code remains under The
 Unlicense; dependencies remain under their respective licenses.

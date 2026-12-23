@@ -22,8 +22,21 @@ Applications. Verify codesign, Gatekeeper, and stapling on the copied applicatio
 The DMG checksum is generated only after stapling and contains a filename, never
 a build-machine path. Keep notary logs and artifacts out of Git.
 
-Publish a `just-aloud-v<version>` tag on the verified source commit. Upload the DMG and its
-checksum, download both again, and compare bytes. Update the separate Homebrew
+Publish a `just-aloud-v<version>` tag on the verified source commit. Prepare a draft
+with the DMG, stapled ZIP and both checksums. The ZIP is Sparkle’s signed update
+archive. Use the app-specific Keychain account `just-aloud` with the pinned
+Sparkle `sign_update` tool; generate and verify the stable feed before publication:
+
+```bash
+SPARKLE_SIGN_UPDATE=/path/to/pinned/Sparkle/bin/sign_update \
+  ./scripts/generate-appcast.sh artifacts/Just-Aloud-1.1.5.zip /tmp/appcast.xml
+```
+
+Qualify a native upgrade from an earlier updater-enabled build (an isolated lower
+build seed for the initial updater migration), including rejection of a modified
+archive. Publish the draft only after checks pass, download both packages and
+checksums again, and compare bytes. Publish the signed `appcast.xml` to `main`
+after confirming the immutable ZIP is publicly available. Update the separate Homebrew
 tap with that exact DMG URL and SHA-256; run style, audit, livecheck, install,
 uninstall, and reinstall without zap. Preserve existing user data and Speak11.
 
