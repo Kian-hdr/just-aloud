@@ -26,31 +26,14 @@
 Just Aloud reads selected text from your Mac’s menu bar. Use ElevenLabs, built-in
 macOS speech, optional Kokoro, or an adapter for a speech provider you choose.
 
+<p align="center">
+  <img src="Documentation/Screenshots/Playback_Menu.png" width="430" alt="Just Aloud menu with pause centered between the 10-second skip buttons, voice, speed, sentence pause, and ElevenLabs usage">
+</p>
+
 > **Independent and unofficial.** Just Aloud is based on
 > [Speak11](https://github.com/smcantab/speak11), originally created by Stefano
 > Martiniani. It is maintained by Kian Konrad and is not affiliated
 > with or endorsed by Speak11 or ElevenLabs.
-
-## Welcome and setup
-
-| Dark appearance | Light appearance |
-|---|---|
-| ![Choose a speech engine in dark appearance](Documentation/Screenshots/welcome-dark.png) | ![Choose a speech engine in light appearance](Documentation/Screenshots/welcome-light.png) |
-
-Welcome starts with ElevenLabs. Connect your API key, or select **macOS** for
-offline voices or **Custom** for an installed adapter. Then allow Accessibility
-in [the second step](Documentation/Screenshots/welcome-accessibility.png) to
-enable reading selected text.
-
-## Settings
-
-| Speech and provider setup | Voices |
-|---|---|
-| ![Engine, language, and provider setup controls](Documentation/Screenshots/speech-settings.png) | ![Built-in voices and the custom voice field](Documentation/Screenshots/voices-settings.png) |
-
-| Keyboard | General |
-|---|---|
-| ![Shortcut and Accessibility settings](Documentation/Screenshots/keyboard-settings.png) | ![Credit usage, recording retention, and application settings](Documentation/Screenshots/general-settings.png) |
 
 ## Set up with your AI agent
 
@@ -110,13 +93,6 @@ the submenu opens. The selected voice is identified by a blue checkmark circle
 and matching title. Custom voice IDs can be copied without changing the copy icon.
 [View the Voice submenu](Documentation/Screenshots/voice-menu-dark.png).
 Open Settings or quit with the plain buttons at the bottom.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Documentation/Screenshots/menu-dark.png">
-    <img src="Documentation/Screenshots/menu-light.png" width="430" alt="Just Aloud playback controls and credit usage">
-  </picture>
-</p>
 
 The usage meter fills as ElevenLabs credits are used, while the percentage
 shows what is left. The exact number of credits left appears underneath.
